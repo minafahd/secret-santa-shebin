@@ -1,0 +1,321 @@
+import React, { useEffect, useState } from 'react';
+import { Gift, MessageCircle, User, Sparkles, Calendar, Save, CheckCircle2 } from 'lucide-react';
+import { apiRequest, formatAge, formatGender, subscribeChatStream } from '../api';
+import ChatRoom from './ChatRoom';
+import WishlistEditor from './WishlistEditor';
+import AnnouncementsBox from './AnnouncementsBox';
+
+export default function ParticipantView({ user, onRefreshUser }) {
+  const [tab, setTab] = useState('matches'); // 'matches' | 'chat' | 'profile'
+  const [matchesData, setMatchesData] = useState({ matches: [], draftGroups: [] });
+  const [threads, setThreads] = useState([]);
+  const [selectedThreadId, setSelectedThreadId] = useState(null);
+  const [loading, setLoading] = useState(true);
+
+  // Profile form
+  const [profileName, setProfileName] = useState(user.name);
+  const [profileBirthDate, setProfileBirthDate] = useState(user.birth_date);
+  const [profileGender, setProfileGender] = useState(user.gender);
+  const [wishlist, setWishlist] = useState(user.wishlist || { items: [], notes: '' });
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [profileMsg, setProfileMsg] = useState('');
+
+  const loadData = async () => {
+    try {
+      const [m, t] = await Promise.all([
+        apiRequest('/my/matches'),
+        apiRequest('/chat/threads'),
+      ]);
+      setMatchesData(m);
+      setThreads(t.threads);
+      if (!selectedThreadId && t.threads.length > 0) {
+        setSelectedThreadId(t.threads[0].assignmentId);
+      }
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadData();
+  }, []);
+
+  useEffect(() => {
+    const unsub = subscribeChatStream(() => {
+      apiRequest('/chat/threads').then((t) => setThreads(t.threads)).catch(() => {});
+    });
+    return unsub;
+  }, []);
+
+  const openChatThread = (assignmentId) => {
+    setSelectedThreadId(assignmentId);
+    setTab('chat');
+  };
+
+  const handleSaveProfile = async (e) => {
+    e.preventDefault();
+    setSavingProfile(true);
+    setProfileMsg('');
+    try {
+      const data = await apiRequest('/auth/me', {
+        method: 'PUT',
+        body: {
+          name: profileName,
+          birth_date: profileBirthDate,
+          gender: profileGender,
+          wishlist,
+        },
+      });
+      onRefreshUser(data.user);
+      setProfileMsg('تم حفظ بياناتك وقائمة أمنياتك بنجاح ✨');
+    } catch (err) {
+      setProfileMsg(err.message);
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
+  return (
+    <div>
+      <div className="subtabs">
+        <button
+          type="button"
+          className={`subtab ${tab === 'matches' ? 'active' : ''}`}
+          onClick={() => setTab('matches')}
+        >
+          <Gift size={17} />
+          قرعتي والهدايا ({matchesData.matches.length})
+        </button>
+        <button
+          type="button"
+          className={`subtab ${tab === 'chat' ? 'active' : ''}`}
+          onClick={() => setTab('chat')}
+        >
+          <MessageCircle size={17} />
+          الشات السري ({threads.length})
+        </button>
+        <button
+          type="button"
+          className={`subtab ${tab === 'profile' ? 'active' : ''}`}
+          onClick={() => setTab('profile')}
+        >
+          <User size={17} />
+          حسابي وقائمة الأمنيات
+        </button>
+      </div>
+
+      {tab === 'matches' && (
+        <div>
+          <AnnouncementsBox />
+          {loading ? (
+            <div className="card">جاري تحميل بياناتك...</div>
+          ) : matchesData.matches.length === 0 && matchesData.draftGroups.length === 0 ? (
+            <div className="card" style={{ textAlign: 'center', padding: 36 }}>
+              <Gift size={48} color="#c81e32" style={{ marginBottom: 10 }} />
+              <h2 style={{ marginTop: 0 }}>حسابك معتمد وجاهز! 🎉</h2>
+              <p style={{ color: 'var(--text-muted)', maxWidth: 520, margin: '0 auto' }}>
+                تمت الموافقة على حسابك بنجاح. بمجرد ما الأدمن يضيفك لمجموعة وينشر السيركل الخاص بيها، هيظهرلك هنا الشخص اللي هتجيبله هدية وقائمة أمنياته!
+              </p>
+            </div>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+              {matchesData.draftGroups.map((dg) => (
+                <div key={dg.id} className="alert alert-info" style={{ marginBottom: 0 }}>
+                  ⏳ أنت عضو في مجموعة <strong>{dg.name}</strong> — السيركل قيد التجهيز والمراجعة من الأدمن، وهيتنشر قريباً!
+                </div>
+              ))}
+
+              {matchesData.matches.map((m) => (
+                <div key={m.group.id} className="card">
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 16 }}>
+                    <div>
+                      <span className="badge badge-approved" style={{ marginBottom: 6 }}>
+                        🎄 {m.group.name}
+                      </span>
+                      <h2 style={{ margin: 0 }}>قرعة Secret Santa جاهزة!</h2>
+                    </div>
+                    <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', fontSize: '0.85rem', color: 'var(--text-muted)' }}>
+                      {m.group.budget && <span>💰 الميزانية: {m.group.budget}</span>}
+                      {m.group.event_date && (
+                        <span>
+                          <Calendar size={14} style={{ verticalAlign: 'middle' }} /> موعد التبادل: {m.group.event_date}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="grid-2">
+                    {/* Who you are buying a gift for */}
+                    <div
+                      className="card-soft"
+                      style={{
+                        border: '2px solid #c81e32',
+                        background: 'linear-gradient(180deg, #fff9f9 0%, #fff 100%)',
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                        <span className="badge badge-santa">🎁 الشخص اللي هتجبله هدية</span>
+                      </div>
+                      <h3 style={{ margin: '6px 0 8px', fontSize: '1.35rem', color: '#9e1424' }}>
+                        {m.givingTo.receiver.name}
+                      </h3>
+                      <p style={{ margin: '4px 0', fontSize: '0.9rem', color: 'var(--text-muted)' }}>
+                        <strong>النوع:</strong> {formatGender(m.givingTo.receiver.gender)} •{' '}
+                        <strong>الميلاد:</strong> {formatAge(m.givingTo.receiver.birth_date)}
+                      </p>
+
+                      <div style={{ marginTop: 12 }}>
+                        <strong style={{ fontSize: '0.9rem' }}>✨ قائمة أمنياته:</strong>
+                        {m.givingTo.receiver.wishlist.items.length > 0 ? (
+                          <div className="chip-list" style={{ marginTop: 8 }}>
+                            {m.givingTo.receiver.wishlist.items.map((item, idx) => (
+                              <span key={idx} className="chip selected">
+                                <Sparkles size={13} />
+                                {item}
+                              </span>
+                            ))}
+                          </div>
+                        ) : (
+                          <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>لم يضف عناصر محددة</p>
+                        )}
+                        {m.givingTo.receiver.wishlist.notes && (
+                          <p style={{ marginTop: 8, fontSize: '0.86rem', background: '#fff', padding: 10, borderRadius: 10, border: '1px solid var(--border)' }}>
+                            📝 {m.givingTo.receiver.wishlist.notes}
+                          </p>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        style={{ width: '100%', marginTop: 14 }}
+                        onClick={() => openChatThread(m.givingTo.assignmentId)}
+                      >
+                        <MessageCircle size={17} />
+                        فتح الشات مع {m.givingTo.receiver.name}
+                      </button>
+                    </div>
+
+                    {/* Your Secret Santa chat */}
+                    <div className="card-soft" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
+                      <div>
+                        <span className="badge badge-admin">🎅 هديتك أنت</span>
+                        <h3 style={{ margin: '10px 0 8px' }}>رسائل من Secret Santa</h3>
+                        <p style={{ color: 'var(--text-muted)', fontSize: '0.92rem', lineHeight: 1.7 }}>
+                          شخص من شباب المجموعة بيجيبلك هدية دلوقتي! تقدر تتكلم معاه في الشات السري لو بعتلك يسألك عن ذوقك أو مقاسك — هيظهرلك باسم{' '}
+                          <strong>Secret Santa</strong> بدون ما تعرف هو مين.
+                        </p>
+                      </div>
+
+                      {m.receivingFrom && (
+                        <button
+                          type="button"
+                          className="btn btn-emerald"
+                          style={{ width: '100%', marginTop: 14 }}
+                          onClick={() => openChatThread(m.receivingFrom.assignmentId)}
+                        >
+                          <MessageCircle size={17} />
+                          فتح شات Secret Santa 🎁
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {tab === 'chat' && (
+        <div className="chat-layout">
+          <div className="thread-list">
+            {threads.length === 0 ? (
+              <div className="card-soft">لا توجد محادثات نشطة حالياً حتى يتم نشر السيركل.</div>
+            ) : (
+              threads.map((t) => (
+                <button
+                  type="button"
+                  key={t.assignmentId}
+                  className={`thread-item ${selectedThreadId === t.assignmentId ? 'active' : ''}`}
+                  onClick={() => setSelectedThreadId(t.assignmentId)}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                    <strong style={{ fontSize: '0.94rem' }}>{t.title}</strong>
+                    <span className="badge badge-approved" style={{ fontSize: '0.7rem' }}>
+                      {t.groupName}
+                    </span>
+                  </div>
+                  <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginBottom: 4 }}>
+                    {t.subtitle}
+                  </div>
+                  {t.lastMessage ? (
+                    <div style={{ fontSize: '0.82rem', color: '#333', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                      <strong>{t.lastMessage.display_sender_name}:</strong> {t.lastMessage.body}
+                    </div>
+                  ) : (
+                    <div style={{ fontSize: '0.78rem', color: '#888' }}>ابدأ المحادثة الآن...</div>
+                  )}
+                </button>
+              ))
+            )}
+          </div>
+
+          <ChatRoom assignmentId={selectedThreadId} mode="participant" />
+        </div>
+      )}
+
+      {tab === 'profile' && (
+        <div className="card" style={{ maxWidth: 720 }}>
+          <h2 style={{ marginTop: 0 }}>ملفي الشخصي وقائمة الأمنيات</h2>
+          {profileMsg && (
+            <div className="alert alert-success" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <CheckCircle2 size={18} />
+              {profileMsg}
+            </div>
+          )}
+          <form onSubmit={handleSaveProfile}>
+            <div className="grid-2">
+              <div className="form-group">
+                <label className="form-label">الاسم</label>
+                <input
+                  type="text"
+                  className="form-control"
+                  value={profileName}
+                  onChange={(e) => setProfileName(e.target.value)}
+                />
+              </div>
+              <div className="form-group">
+                <label className="form-label">تاريخ الميلاد</label>
+                <input
+                  type="date"
+                  className="form-control"
+                  value={profileBirthDate}
+                  onChange={(e) => setProfileBirthDate(e.target.value)}
+                />
+              </div>
+            </div>
+            <div className="form-group">
+              <label className="form-label">النوع</label>
+              <select
+                className="form-control"
+                value={profileGender}
+                onChange={(e) => setProfileGender(e.target.value)}
+              >
+                <option value="male">ذكر</option>
+                <option value="female">أنثى</option>
+              </select>
+            </div>
+            <WishlistEditor value={wishlist} onChange={setWishlist} />
+            <div style={{ marginTop: 18 }}>
+              <button type="submit" className="btn btn-emerald" disabled={savingProfile}>
+                <Save size={17} />
+                {savingProfile ? 'جاري الحفظ...' : 'حفظ التعديلات'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+}

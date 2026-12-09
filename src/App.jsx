@@ -1,0 +1,186 @@
+import React, { useEffect, useState } from 'react';
+import { LogOut, Shield, Gift, Smartphone } from 'lucide-react';
+import { apiRequest, getToken, setToken } from './api';
+import RegisterWizard from './components/RegisterWizard';
+import PendingScreen from './components/PendingScreen';
+import ParticipantView from './components/ParticipantView';
+import AdminPanel from './components/AdminPanel';
+import InstallAndPushBanner from './components/InstallAndPushBanner';
+
+export default function App() {
+  const [user, setUser] = useState(null);
+  const [appInfo, setAppInfo] = useState(null);
+  const [booting, setBooting] = useState(true);
+  const [view, setView] = useState('participant'); // 'participant' | 'admin'
+  const [deferredPrompt, setDeferredPrompt] = useState(null);
+  const [showMobileGuide, setShowMobileGuide] = useState(
+    () => localStorage.getItem('ss_hide_mobile_guide') !== '1'
+  );
+
+  const urlParams = new URLSearchParams(window.location.search);
+  const initialAuthMode = urlParams.get('login') === '1' ? 'login' : 'register';
+
+  useEffect(() => {
+    const onBeforeInstall = (e) => {
+      e.preventDefault();
+      setDeferredPrompt(e);
+    };
+    window.addEventListener('beforeinstallprompt', onBeforeInstall);
+    return () => window.removeEventListener('beforeinstallprompt', onBeforeInstall);
+  }, []);
+
+  useEffect(() => {
+    const init = async () => {
+      try {
+        const info = await apiRequest('/info');
+        setAppInfo(info);
+      } catch {
+        // ignore
+      }
+
+      if (getToken()) {
+        try {
+          const me = await apiRequest('/auth/me');
+          setUser(me.user);
+          if (me.user.role === 'admin') {
+            setView('admin');
+          }
+        } catch {
+          setToken('');
+        }
+      }
+      setBooting(false);
+    };
+    init();
+  }, []);
+
+  const handleAuthSuccess = (loggedUser) => {
+    setUser(loggedUser);
+    setView(loggedUser.role === 'admin' ? 'admin' : 'participant');
+  };
+
+  const handleLogout = async () => {
+    try {
+      await apiRequest('/auth/logout', { method: 'POST' });
+    } catch {
+      // ignore
+    }
+    setToken('');
+    setUser(null);
+  };
+
+  const handleDismissGuide = () => {
+    localStorage.setItem('ss_hide_mobile_guide', '1');
+    setShowMobileGuide(false);
+  };
+
+  const handleToggleGuide = () => {
+    setShowMobileGuide((prev) => {
+      const next = !prev;
+      if (next) {
+        localStorage.removeItem('ss_hide_mobile_guide');
+      } else {
+        localStorage.setItem('ss_hide_mobile_guide', '1');
+      }
+      return next;
+    });
+  };
+
+  return (
+    <>
+      <div className="snow-backdrop" />
+      <div className="app-shell">
+        <header className="topbar">
+          <div className="topbar-inner">
+            <div className="brand">
+              <div className="brand-logo">
+                <img src="/logo.jpg" alt="اجتماع شباب كنيسة مارمينا" />
+              </div>
+              <div>
+                <div className="brand-title">Secret Santa — شباب شبين الكوم</div>
+                <div className="brand-sub">اجتماع شباب كنيسة مارمينا 🎄</div>
+              </div>
+            </div>
+
+            <div className="nav-actions">
+              <button
+                type="button"
+                className={`nav-pill ${showMobileGuide ? 'active' : ''}`}
+                onClick={handleToggleGuide}
+              >
+                <Smartphone size={16} />
+                تثبيت الموبايل والإشعارات
+              </button>
+
+              {user && (
+                <>
+                  <span style={{ color: '#e9efe9', fontSize: '0.88rem', fontWeight: 700, marginLeft: 6 }}>
+                    أهلاً، {user.name}
+                  </span>
+
+                  {user.status === 'approved' && user.role === 'admin' && (
+                    <>
+                      <button
+                        type="button"
+                        className={`nav-pill ${view === 'admin' ? 'active' : ''}`}
+                        onClick={() => setView('admin')}
+                      >
+                        <Shield size={16} />
+                        لوحة الأدمن
+                      </button>
+                      <button
+                        type="button"
+                        className={`nav-pill ${view === 'participant' ? 'active' : ''}`}
+                        onClick={() => setView('participant')}
+                      >
+                        <Gift size={16} />
+                        لعبتي والشات
+                      </button>
+                    </>
+                  )}
+
+                  <button type="button" className="nav-pill danger" onClick={handleLogout}>
+                    <LogOut size={16} />
+                    خروج
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        </header>
+
+        <main className="main-container">
+          {!booting && showMobileGuide && (
+            <div style={!user ? { maxWidth: 680, margin: '0 auto' } : undefined}>
+              <InstallAndPushBanner
+                user={user}
+                deferredPrompt={deferredPrompt}
+                onClearPrompt={() => setDeferredPrompt(null)}
+                compact
+                onClose={handleDismissGuide}
+              />
+            </div>
+          )}
+
+          {booting ? (
+            <div className="card" style={{ maxWidth: 460, margin: '40px auto', textAlign: 'center' }}>
+              جاري التحميل... 🎄
+            </div>
+          ) : !user ? (
+            <RegisterWizard
+              initialMode={initialAuthMode}
+              appInfo={appInfo}
+              onSuccess={handleAuthSuccess}
+            />
+          ) : user.status !== 'approved' ? (
+            <PendingScreen user={user} onRefreshUser={setUser} />
+          ) : user.role === 'admin' && view === 'admin' ? (
+            <AdminPanel currentUser={user} />
+          ) : (
+            <ParticipantView user={user} onRefreshUser={setUser} />
+          )}
+        </main>
+      </div>
+    </>
+  );
+}

@@ -1,0 +1,27 @@
+{
+  "name": "Secret Santa — شباب شبين الكوم",
+  "short_name": "Secret Santa",
+  "description": "لعبة Secret Santa لشباب شبين الكوم — تسجيل، سيركل، هدايا، وشات سري",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "dir": "rtl",
+  "lang": "ar",
+  "theme_color": "#0b241a",
+  "background_color": "#0b241a",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

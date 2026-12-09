@@ -1,0 +1,1182 @@
+const express = require('express');
+const {
+  db,
+  hashPassword,
+  verifyPassword,
+  normalizePhone,
+  parseWishlist,
+  serializeWishlist,
+} = require('./db');
+const {
+  createSession,
+  deleteSession,
+  getUserByToken,
+  getTokenFromRequest,
+  requireAuth,
+  requireApproved,
+  requireAdmin,
+} = require('./auth');
+const {
+  generateCircle,
+  swapCircleMembers,
+  swapReceivers,
+  getGroupCircle,
+} = require('./circle');
+const { getPublicVapidKey, sendPushToUsers } = require('./push');
+
+const router = express.Router();
+
+// SSE clients per userId
+const sseClients = new Map();
+
+function addSseClient(userId, res) {
+  if (!sseClients.has(userId)) {
+    sseClients.set(userId, new Set());
+  }
+  sseClients.get(userId).add(res);
+}
+
+function removeSseClient(userId, res) {
+  const set = sseClients.get(userId);
+  if (!set) return;
+  set.delete(res);
+  if (set.size === 0) {
+    sseClients.delete(userId);
+  }
+}
+
+function broadcastEventToUsers(userIds, eventName, dataObj) {
+  const payload = `event: ${eventName}\ndata: ${JSON.stringify(dataObj)}\n\n`;
+  for (const uid of userIds) {
+    const clients = sseClients.get(uid);
+    if (clients) {
+      for (const res of clients) {
+        try {
+          res.write(payload);
+        } catch {
+          // ignore broken pipe
+        }
+      }
+    }
+  }
+}
+
+function broadcastAssignmentMessage(assignmentId) {
+  const assignment = db
+    .prepare('SELECT id, giver_id, receiver_id FROM circle_assignments WHERE id = ?')
+    .get(assignmentId);
+  if (!assignment) return;
+
+  const admins = db.prepare("SELECT id FROM users WHERE role = 'admin' AND status = 'approved'").all();
+  const targetUserIds = new Set([assignment.giver_id, assignment.receiver_id, ...admins.map((a) => a.id)]);
+  broadcastEventToUsers(targetUserIds, 'message', { assignmentId: Number(assignmentId) });
+}
+
+function formatUser(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    name: row.name,
+    phone: row.phone,
+    gender: row.gender,
+    birth_date: row.birth_date,
+    wishlist: parseWishlist(row.wishlist),
+    status: row.status,
+    role: row.role,
+    is_super_admin: Boolean(row.is_super_admin),
+    created_at: row.created_at,
+  };
+}
+
+function projectMessages(rows, viewerId, assignment, mode, revealOwnSanta = false) {
+  return rows.map((m) => {
+    let displaySenderName = '';
+    let senderBadge = m.sender_role;
+    let isMine = false;
+
+    if (m.sender_role === 'santa_claus') {
+      displaySenderName = 'Santa Claus';
+      isMine = mode === 'admin' && m.sender_user_id === viewerId;
+    } else if (m.sender_role === 'giver') {
+      if (mode === 'admin') {
+        if (viewerId === assignment.receiver_id && !revealOwnSanta) {
+          displaySenderName = 'Secret Santa (مخفي)';
+        } else {
+          displaySenderName = `${assignment.giver_name} (Secret Santa)`;
+        }
+      } else if (viewerId === assignment.giver_id) {
+        displaySenderName = 'أنت (Secret Santa)';
+        isMine = true;
+      } else {
+        // Receiver MUST NEVER see the giver's name
+        displaySenderName = 'Secret Santa';
+      }
+    } else if (m.sender_role === 'receiver') {
+      if (mode !== 'admin' && viewerId === assignment.receiver_id) {
+        displaySenderName = 'أنت';
+        isMine = true;
+      } else {
+        displaySenderName = assignment.receiver_name;
+      }
+    }
+
+    return {
+      id: m.id,
+      assignment_id: m.assignment_id,
+      sender_role: senderBadge,
+      display_sender_name: displaySenderName,
+      is_mine: isMine,
+      body: m.body,
+      created_at: m.created_at,
+    };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Public / Info
+// ---------------------------------------------------------------------------
+router.get('/info', (req, res) => {
+  const approvedCount = db
+    .prepare("SELECT COUNT(*) AS cnt FROM users WHERE status = 'approved'")
+    .get().cnt;
+  const publishedGroupsCount = db
+    .prepare("SELECT COUNT(*) AS cnt FROM groups WHERE status = 'published'")
+    .get().cnt;
+  res.json({
+    appName: 'Secret Santa — شباب شبين الكوم',
+    approvedCount,
+    publishedGroupsCount,
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Auth & Registration
+// ---------------------------------------------------------------------------
+router.post('/auth/register', (req, res) => {
+  const { name, phone, password, gender, birth_date, wishlist } = req.body || {};
+  const cleanName = String(name || '').trim();
+  const cleanPhone = normalizePhone(phone);
+  const cleanPassword = String(password || '');
+  const cleanGender = gender === 'female' ? 'female' : gender === 'male' ? 'male' : '';
+  const cleanBirthDate = String(birth_date || '').trim();
+
+  if (cleanName.length < 2) {
+    return res.status(400).json({ error: 'برجاء إدخال الاسم بالكامل (حرفين على الأقل)' });
+  }
+  if (cleanPhone.length < 10 || cleanPhone.length > 15) {
+    return res.status(400).json({ error: 'برجاء إدخال رقم تليفون صحيح' });
+  }
+  if (cleanPassword.length < 4) {
+    return res.status(400).json({ error: 'كلمة المرور يجب أن تكون 4 أحرف أو أرقام على الأقل' });
+  }
+  if (!cleanGender) {
+    return res.status(400).json({ error: 'برجاء اختيار النوع (ذكر / أنثى)' });
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanBirthDate)) {
+    return res.status(400).json({ error: 'برجاء إدخال تاريخ الميلاد بشكل صحيح' });
+  }
+
+  const existing = db.prepare('SELECT id FROM users WHERE phone = ?').get(cleanPhone);
+  if (existing) {
+    return res.status(409).json({ error: 'رقم التليفون مسجل بالفعل! يمكنك تسجيل الدخول من حسابك' });
+  }
+
+  const wishlistJson = serializeWishlist(wishlist);
+  const result = db
+    .prepare(
+      `INSERT INTO users (name, phone, password_hash, gender, birth_date, wishlist, status, role)
+       VALUES (?, ?, ?, ?, ?, ?, 'pending', 'member')`
+    )
+    .run(cleanName, cleanPhone, hashPassword(cleanPassword), cleanGender, cleanBirthDate, wishlistJson);
+
+  const user = db.prepare('SELECT * FROM users WHERE id = ?').get(result.lastInsertRowid);
+  const token = createSession(user.id);
+
+  res.status(201).json({
+    token,
+    user: formatUser(user),
+    message: 'تم تسجيل حسابك بنجاح! حسابك الآن في انتظار موافقة الأدمن.',
+  });
+});
+
+router.post('/auth/login', (req, res) => {
+  const { phone, password } = req.body || {};
+  const cleanPhone = normalizePhone(phone);
+  const cleanPassword = String(password || '');
+
+  if (!cleanPhone || !cleanPassword) {
+    return res.status(400).json({ error: 'برجاء إدخال رقم التليفون وكلمة المرور' });
+  }
+
+  const user = db.prepare('SELECT * FROM users WHERE phone = ?').get(cleanPhone);
+  if (!user || !verifyPassword(cleanPassword, user.password_hash)) {
+    return res.status(401).json({ error: 'رقم التليفون أو كلمة المرور غير صحيحة' });
+  }
+
+  const token = createSession(user.id);
+  res.json({ token, user: formatUser(user) });
+});
+
+router.post('/auth/logout', (req, res) => {
+  const token = getTokenFromRequest(req);
+  deleteSession(token);
+  res.json({ ok: true });
+});
+
+router.get('/auth/me', requireAuth, (req, res) => {
+  res.json({ user: formatUser(req.user) });
+});
+
+router.put('/auth/me', requireAuth, (req, res) => {
+  const { name, birth_date, gender, wishlist, new_password, current_password } = req.body || {};
+  const updates = [];
+  const params = [];
+
+  if (typeof name === 'string' && name.trim().length >= 2) {
+    updates.push('name = ?');
+    params.push(name.trim());
+  }
+  if (typeof birth_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(birth_date.trim())) {
+    updates.push('birth_date = ?');
+    params.push(birth_date.trim());
+  }
+  if (gender === 'male' || gender === 'female') {
+    updates.push('gender = ?');
+    params.push(gender);
+  }
+  if (wishlist !== undefined) {
+    updates.push('wishlist = ?');
+    params.push(serializeWishlist(wishlist));
+  }
+  if (new_password) {
+    if (!verifyPassword(String(current_password || ''), req.user.password_hash)) {
+      return res.status(400).json({ error: 'كلمة المرور الحالية غير صحيحة' });
+    }
+    if (String(new_password).length < 4) {
+      return res.status(400).json({ error: 'كلمة المرور الجديدة يجب أن تكون 4 أحرف على الأقل' });
+    }
+    updates.push('password_hash = ?');
+    params.push(hashPassword(String(new_password)));
+  }
+
+  if (updates.length > 0) {
+    params.push(req.user.id);
+    db.prepare(`UPDATE users SET ${updates.join(', ')} WHERE id = ?`).run(...params);
+  }
+
+  const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
+  res.json({ user: formatUser(updated) });
+});
+
+// ---------------------------------------------------------------------------
+// Participant Matches (Published Circles)
+// ---------------------------------------------------------------------------
+router.get('/my/matches', requireAuth, requireApproved, (req, res) => {
+  const publishedRows = db
+    .prepare(
+      `SELECT g.id AS group_id, g.name AS group_name, g.description AS group_description,
+              g.budget AS group_budget, g.event_date AS group_event_date, g.published_at,
+              ca.id AS giving_assignment_id,
+              r.id AS receiver_id, r.name AS receiver_name, r.gender AS receiver_gender,
+              r.birth_date AS receiver_birth_date, r.wishlist AS receiver_wishlist,
+              rec_ca.id AS receiving_assignment_id
+       FROM circle_assignments ca
+       JOIN groups g ON g.id = ca.group_id
+       JOIN users r ON r.id = ca.receiver_id
+       LEFT JOIN circle_assignments rec_ca ON rec_ca.group_id = g.id AND rec_ca.receiver_id = ca.giver_id
+       WHERE ca.giver_id = ? AND g.status = 'published'
+       ORDER BY g.published_at DESC, g.id DESC`
+    )
+    .all(req.user.id);
+
+  const draftGroups = db
+    .prepare(
+      `SELECT g.id, g.name, g.description, g.budget, g.event_date
+       FROM group_members gm
+       JOIN groups g ON g.id = gm.group_id
+       WHERE gm.user_id = ? AND g.status = 'draft'
+       ORDER BY g.id DESC`
+    )
+    .all(req.user.id);
+
+  const matches = publishedRows.map((row) => ({
+    group: {
+      id: row.group_id,
+      name: row.group_name,
+      description: row.group_description,
+      budget: row.group_budget,
+      event_date: row.group_event_date,
+      published_at: row.published_at,
+    },
+    givingTo: {
+      assignmentId: row.giving_assignment_id,
+      receiver: {
+        id: row.receiver_id,
+        name: row.receiver_name,
+        gender: row.receiver_gender,
+        birth_date: row.receiver_birth_date,
+        wishlist: parseWishlist(row.receiver_wishlist),
+      },
+    },
+    receivingFrom: row.receiving_assignment_id
+      ? {
+          assignmentId: row.receiving_assignment_id,
+          label: 'Secret Santa',
+        }
+      : null,
+  }));
+
+  res.json({ matches, draftGroups });
+});
+
+// ---------------------------------------------------------------------------
+// Chat (Participant & Admin Santa Claus)
+// ---------------------------------------------------------------------------
+router.get('/chat/stream', (req, res) => {
+  const token = getTokenFromRequest(req);
+  const user = getUserByToken(token);
+  if (!user || user.status !== 'approved') {
+    return res.status(401).end();
+  }
+
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders?.();
+  res.write('event: connected\ndata: {"ok":true}\n\n');
+
+  addSseClient(user.id, res);
+  const keepAlive = setInterval(() => {
+    try {
+      res.write(': ping\n\n');
+    } catch {
+      clearInterval(keepAlive);
+    }
+  }, 25000);
+
+  req.on('close', () => {
+    clearInterval(keepAlive);
+    removeSseClient(user.id, res);
+  });
+});
+
+router.get('/chat/threads', requireAuth, requireApproved, (req, res) => {
+  const rows = db
+    .prepare(
+      `SELECT ca.id AS assignment_id, ca.giver_id, ca.receiver_id,
+              g.id AS group_id, g.name AS group_name,
+              r.name AS receiver_name, r.gender AS receiver_gender, r.wishlist AS receiver_wishlist
+       FROM circle_assignments ca
+       JOIN groups g ON g.id = ca.group_id
+       JOIN users r ON r.id = ca.receiver_id
+       WHERE g.status = 'published' AND (ca.giver_id = ? OR ca.receiver_id = ?)
+       ORDER BY g.id DESC, ca.id ASC`
+    )
+    .all(req.user.id, req.user.id);
+
+  const lastMsgStmt = db.prepare(
+    'SELECT * FROM messages WHERE assignment_id = ? ORDER BY id DESC LIMIT 1'
+  );
+  const countMsgStmt = db.prepare(
+    'SELECT COUNT(*) AS cnt FROM messages WHERE assignment_id = ?'
+  );
+
+  const threads = rows.map((row) => {
+    const isGiver = row.giver_id === req.user.id;
+    const lastRaw = lastMsgStmt.get(row.assignment_id);
+    const messageCount = countMsgStmt.get(row.assignment_id).cnt;
+
+    let lastMessage = null;
+    if (lastRaw) {
+      const [projected] = projectMessages(
+        [lastRaw],
+        req.user.id,
+        {
+          giver_id: row.giver_id,
+          receiver_id: row.receiver_id,
+          giver_name: '',
+          receiver_name: row.receiver_name,
+        },
+        'participant'
+      );
+      lastMessage = projected;
+    }
+
+    return {
+      assignmentId: row.assignment_id,
+      groupId: row.group_id,
+      groupName: row.group_name,
+      myRole: isGiver ? 'giver' : 'receiver',
+      title: isGiver ? `هدية لـ ${row.receiver_name}` : 'Secret Santa 🎁',
+      subtitle: isGiver
+        ? 'تواصل معاه بسرية بدون ما يعرف إنك إنت السيكرت سانتا'
+        : 'محادثة سرية مع السيكرت سانتا الخاص بيك',
+      partnerName: isGiver ? row.receiver_name : 'Secret Santa',
+      partnerWishlist: isGiver ? parseWishlist(row.receiver_wishlist) : null,
+      messageCount,
+      lastMessage,
+    };
+  });
+
+  res.json({ threads });
+});
+
+router.get('/chat/threads/:assignmentId/messages', requireAuth, requireApproved, (req, res) => {
+  const assignmentId = Number(req.params.assignmentId);
+  const mode = req.query.mode === 'admin' ? 'admin' : 'participant';
+  const revealOwnSanta = req.query.reveal === '1';
+
+  const assignment = db
+    .prepare(
+      `SELECT ca.id, ca.group_id, ca.giver_id, ca.receiver_id,
+              g.name AS group_name, g.status AS group_status,
+              gu.name AS giver_name, ru.name AS receiver_name
+       FROM circle_assignments ca
+       JOIN groups g ON g.id = ca.group_id
+       JOIN users gu ON gu.id = ca.giver_id
+       JOIN users ru ON ru.id = ca.receiver_id
+       WHERE ca.id = ?`
+    )
+    .get(assignmentId);
+
+  if (!assignment || assignment.group_status !== 'published') {
+    return res.status(404).json({ error: 'المحادثة غير موجودة أو لم يتم نشر السيركل بعد' });
+  }
+
+  if (mode === 'admin') {
+    if (req.user.role !== 'admin') {
+      return res.status(403).json({ error: 'صلاحية الأدمن مطلوبة' });
+    }
+  } else if (req.user.id !== assignment.giver_id && req.user.id !== assignment.receiver_id) {
+    return res.status(403).json({ error: 'غير مصرح لك بالوصول لهذه المحادثة' });
+  }
+
+  const rawMessages = db
+    .prepare('SELECT * FROM messages WHERE assignment_id = ? ORDER BY id ASC')
+    .all(assignmentId);
+
+  const messages = projectMessages(rawMessages, req.user.id, assignment, mode, revealOwnSanta);
+
+  let threadMeta;
+  if (mode === 'admin') {
+    const isSelfReceiver = req.user.id === assignment.receiver_id;
+    threadMeta = {
+      assignmentId: assignment.id,
+      groupName: assignment.group_name,
+      mode: 'admin',
+      isSelfReceiver,
+      giverName: isSelfReceiver && !revealOwnSanta ? 'Secret Santa (مخفي)' : assignment.giver_name,
+      receiverName: assignment.receiver_name,
+      sendingAs: 'Santa Claus',
+    };
+  } else {
+    const isGiver = req.user.id === assignment.giver_id;
+    threadMeta = {
+      assignmentId: assignment.id,
+      groupName: assignment.group_name,
+      mode: 'participant',
+      myRole: isGiver ? 'giver' : 'receiver',
+      partnerName: isGiver ? assignment.receiver_name : 'Secret Santa',
+      sendingAs: isGiver ? 'Secret Santa' : assignment.receiver_name,
+    };
+  }
+
+  res.json({ thread: threadMeta, messages });
+});
+
+router.post('/chat/threads/:assignmentId/messages', requireAuth, requireApproved, (req, res) => {
+  const assignmentId = Number(req.params.assignmentId);
+  const { body, mode } = req.body || {};
+  const cleanBody = String(body || '').trim();
+
+  if (!cleanBody) {
+    return res.status(400).json({ error: 'الرسالة لا يمكن أن تكون فارغة' });
+  }
+  if (cleanBody.length > 2000) {
+    return res.status(400).json({ error: 'الرسالة طويلة جداً (الحد الأقصى 2000 حرف)' });
+  }
+
+  const assignment = db
+    .prepare(
+      `SELECT ca.id, ca.giver_id, ca.receiver_id, g.status AS group_status,
+              gu.name AS giver_name, ru.name AS receiver_name
+       FROM circle_assignments ca
+       JOIN groups g ON g.id = ca.group_id
+       JOIN users gu ON gu.id = ca.giver_id
+       JOIN users ru ON ru.id = ca.receiver_id
+       WHERE ca.id = ?`
+    )
+    .get(assignmentId);
+
+  if (!assignment || assignment.group_status !== 'published') {
+    return res.status(404).json({ error: 'المحادثة غير موجودة أو لم يتم نشر السيركل بعد' });
+  }
+
+  let senderRole = '';
+  const viewMode = mode === 'admin' ? 'admin' : 'participant';
+
+  if (viewMode === 'admin') {
+    if (req.user.role !== 'admin') {
+      return res.status(403).json({ error: 'صلاحية الأدمن مطلوبة للإرسال باسم Santa Claus' });
+    }
+    senderRole = 'santa_claus';
+  } else if (req.user.id === assignment.giver_id) {
+    senderRole = 'giver';
+  } else if (req.user.id === assignment.receiver_id) {
+    senderRole = 'receiver';
+  } else {
+    return res.status(403).json({ error: 'غير مصرح لك بالإرسال في هذه المحادثة' });
+  }
+
+  const result = db
+    .prepare('INSERT INTO messages (assignment_id, sender_user_id, sender_role, body) VALUES (?, ?, ?, ?)')
+    .run(assignmentId, req.user.id, senderRole, cleanBody);
+
+  const inserted = db.prepare('SELECT * FROM messages WHERE id = ?').get(result.lastInsertRowid);
+  const [projected] = projectMessages([inserted], req.user.id, assignment, viewMode, true);
+
+  broadcastAssignmentMessage(assignmentId);
+
+  // Send Web Push notification while strictly preserving Secret Santa anonymity
+  const preview = cleanBody.length > 90 ? `${cleanBody.slice(0, 90)}...` : cleanBody;
+  if (senderRole === 'giver') {
+    sendPushToUsers([assignment.receiver_id], {
+      title: '🎁 رسالة جديدة من Secret Santa',
+      body: preview,
+      url: '/',
+    }).catch(() => {});
+  } else if (senderRole === 'receiver') {
+    sendPushToUsers([assignment.giver_id], {
+      title: `💬 رسالة جديدة من ${assignment.receiver_name}`,
+      body: preview,
+      url: '/',
+    }).catch(() => {});
+  } else if (senderRole === 'santa_claus') {
+    const recipients = [assignment.giver_id, assignment.receiver_id].filter((id) => id !== req.user.id);
+    sendPushToUsers(recipients, {
+      title: '🎅 رسالة من Santa Claus',
+      body: preview,
+      url: '/',
+    }).catch(() => {});
+  }
+
+  res.status(201).json({ message: projected });
+});
+
+// ---------------------------------------------------------------------------
+// Admin APIs
+// ---------------------------------------------------------------------------
+router.get('/admin/users', requireAuth, requireAdmin, (req, res) => {
+  const rows = db
+    .prepare(
+      `SELECT * FROM users
+       ORDER BY CASE status WHEN 'pending' THEN 0 WHEN 'approved' THEN 1 ELSE 2 END, id DESC`
+    )
+    .all();
+  res.json({ users: rows.map(formatUser) });
+});
+
+router.post('/admin/users/:id/approve', requireAuth, requireAdmin, (req, res) => {
+  const targetId = Number(req.params.id);
+  const user = db.prepare('SELECT * FROM users WHERE id = ?').get(targetId);
+  if (!user) return res.status(404).json({ error: 'المستخدم غير موجود' });
+
+  db.prepare("UPDATE users SET status = 'approved' WHERE id = ?").run(targetId);
+  const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(targetId);
+
+  sendPushToUsers([targetId], {
+    title: '✅ تمت الموافقة على حسابك!',
+    body: 'أهلاً بك في Secret Santa — شباب شبين الكوم 🎄 افتح التطبيق لمتابعة مجموعتك.',
+    url: '/',
+  }).catch(() => {});
+
+  res.json({ user: formatUser(updated) });
+});
+
+router.post('/admin/users/:id/reject', requireAuth, requireAdmin, (req, res) => {
+  const targetId = Number(req.params.id);
+  const user = db.prepare('SELECT * FROM users WHERE id = ?').get(targetId);
+  if (!user) return res.status(404).json({ error: 'المستخدم غير موجود' });
+  if (user.is_super_admin) {
+    return res.status(400).json({ error: 'لا يمكن رفض حساب الأدمن الرئيسي' });
+  }
+
+  db.prepare("UPDATE users SET status = 'rejected', role = 'member' WHERE id = ?").run(targetId);
+  const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(targetId);
+  res.json({ user: formatUser(updated) });
+});
+
+router.post('/admin/users/:id/role', requireAuth, requireAdmin, (req, res) => {
+  const targetId = Number(req.params.id);
+  const { role } = req.body || {};
+  if (role !== 'admin' && role !== 'member') {
+    return res.status(400).json({ error: 'الدور غير صحيح' });
+  }
+
+  const user = db.prepare('SELECT * FROM users WHERE id = ?').get(targetId);
+  if (!user) return res.status(404).json({ error: 'المستخدم غير موجود' });
+  if (user.status !== 'approved' && role === 'admin') {
+    return res.status(400).json({ error: 'يجب الموافقة على الحساب أولاً قبل ترقيته لأدمن' });
+  }
+  if (user.is_super_admin && role === 'member' && !req.user.is_super_admin) {
+    return res.status(403).json({ error: 'لا يمكن سحب صلاحية الأدمن الرئيسي' });
+  }
+  if (role === 'member' && user.role === 'admin') {
+    const adminCount = db
+      .prepare("SELECT COUNT(*) AS cnt FROM users WHERE role = 'admin' AND status = 'approved'")
+      .get().cnt;
+    if (adminCount <= 1) {
+      return res.status(400).json({ error: 'يجب وجود أدمن واحد على الأقل في النظام' });
+    }
+  }
+
+  db.prepare('UPDATE users SET role = ? WHERE id = ?').run(role, targetId);
+  const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(targetId);
+  res.json({ user: formatUser(updated) });
+});
+
+router.delete('/admin/users/:id', requireAuth, requireAdmin, (req, res) => {
+  const targetId = Number(req.params.id);
+  if (targetId === req.user.id) {
+    return res.status(400).json({ error: 'لا يمكنك حذف حسابك الحالي' });
+  }
+  const user = db.prepare('SELECT * FROM users WHERE id = ?').get(targetId);
+  if (!user) return res.status(404).json({ error: 'المستخدم غير موجود' });
+  if (user.is_super_admin) {
+    return res.status(400).json({ error: 'لا يمكن حذف الأدمن الرئيسي' });
+  }
+
+  db.prepare('DELETE FROM users WHERE id = ?').run(targetId);
+  res.json({ ok: true });
+});
+
+// Groups & Circles
+function hydrateGroup(group) {
+  const members = db
+    .prepare(
+      `SELECT u.id, u.name, u.phone, u.gender, u.birth_date, u.role, u.status
+       FROM group_members gm
+       JOIN users u ON u.id = gm.user_id
+       WHERE gm.group_id = ?
+       ORDER BY u.name ASC`
+    )
+    .all(group.id);
+
+  const circle = getGroupCircle(group.id);
+  return {
+    ...group,
+    members,
+    circle,
+  };
+}
+
+router.get('/admin/groups', requireAuth, requireAdmin, (req, res) => {
+  const groups = db.prepare('SELECT * FROM groups ORDER BY id DESC').all();
+  res.json({ groups: groups.map(hydrateGroup) });
+});
+
+router.post('/admin/groups', requireAuth, requireAdmin, (req, res) => {
+  const { name, description, budget, event_date, memberIds } = req.body || {};
+  const cleanName = String(name || '').trim();
+  if (cleanName.length < 2) {
+    return res.status(400).json({ error: 'برجاء إدخال اسم المجموعة' });
+  }
+
+  db.exec('BEGIN');
+  let groupId;
+  try {
+    const result = db
+      .prepare(
+        'INSERT INTO groups (name, description, budget, event_date, created_by) VALUES (?, ?, ?, ?, ?)'
+      )
+      .run(
+        cleanName,
+        String(description || '').trim(),
+        String(budget || '').trim(),
+        String(event_date || '').trim(),
+        req.user.id
+      );
+    groupId = result.lastInsertRowid;
+
+    if (Array.isArray(memberIds) && memberIds.length > 0) {
+      const insertMember = db.prepare(
+        'INSERT OR IGNORE INTO group_members (group_id, user_id) VALUES (?, ?)'
+      );
+      const checkApproved = db.prepare("SELECT id FROM users WHERE id = ? AND status = 'approved'");
+      for (const uid of memberIds) {
+        if (checkApproved.get(Number(uid))) {
+          insertMember.run(groupId, Number(uid));
+        }
+      }
+    }
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    return res.status(500).json({ error: err.message });
+  }
+
+  const group = db.prepare('SELECT * FROM groups WHERE id = ?').get(groupId);
+  res.status(201).json({ group: hydrateGroup(group) });
+});
+
+router.put('/admin/groups/:id', requireAuth, requireAdmin, (req, res) => {
+  const groupId = Number(req.params.id);
+  const group = db.prepare('SELECT * FROM groups WHERE id = ?').get(groupId);
+  if (!group) return res.status(404).json({ error: 'المجموعة غير موجودة' });
+
+  const { name, description, budget, event_date, memberIds } = req.body || {};
+
+  db.exec('BEGIN');
+  try {
+    db.prepare(
+      'UPDATE groups SET name = ?, description = ?, budget = ?, event_date = ? WHERE id = ?'
+    ).run(
+      typeof name === 'string' && name.trim() ? name.trim() : group.name,
+      typeof description === 'string' ? description.trim() : group.description,
+      typeof budget === 'string' ? budget.trim() : group.budget,
+      typeof event_date === 'string' ? event_date.trim() : group.event_date,
+      groupId
+    );
+
+    if (Array.isArray(memberIds)) {
+      if (group.status === 'published') {
+        throw new Error('لا يمكن تغيير أعضاء مجموعة منشورة؛ قم بإلغاء النشر أولاً');
+      }
+      db.prepare('DELETE FROM group_members WHERE group_id = ?').run(groupId);
+      db.prepare('DELETE FROM circle_assignments WHERE group_id = ?').run(groupId);
+      const insertMember = db.prepare(
+        'INSERT OR IGNORE INTO group_members (group_id, user_id) VALUES (?, ?)'
+      );
+      const checkApproved = db.prepare("SELECT id FROM users WHERE id = ? AND status = 'approved'");
+      for (const uid of memberIds) {
+        if (checkApproved.get(Number(uid))) {
+          insertMember.run(groupId, Number(uid));
+        }
+      }
+    }
+
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    return res.status(400).json({ error: err.message });
+  }
+
+  const updated = db.prepare('SELECT * FROM groups WHERE id = ?').get(groupId);
+  res.json({ group: hydrateGroup(updated) });
+});
+
+router.delete('/admin/groups/:id', requireAuth, requireAdmin, (req, res) => {
+  const groupId = Number(req.params.id);
+  const group = db.prepare('SELECT id FROM groups WHERE id = ?').get(groupId);
+  if (!group) return res.status(404).json({ error: 'المجموعة غير موجودة' });
+  db.prepare('DELETE FROM groups WHERE id = ?').run(groupId);
+  res.json({ ok: true });
+});
+
+router.post('/admin/groups/:id/circle/generate', requireAuth, requireAdmin, (req, res) => {
+  const groupId = Number(req.params.id);
+  const group = db.prepare('SELECT * FROM groups WHERE id = ?').get(groupId);
+  if (!group) return res.status(404).json({ error: 'المجموعة غير موجودة' });
+  if (group.status === 'published') {
+    return res.status(400).json({ error: 'المجموعة منشورة بالفعل؛ قم بإلغاء النشر أولاً لإعادة عمل السيركل' });
+  }
+
+  try {
+    generateCircle(groupId);
+    const updated = db.prepare('SELECT * FROM groups WHERE id = ?').get(groupId);
+    res.json({ group: hydrateGroup(updated) });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+router.post('/admin/groups/:id/circle/swap', requireAuth, requireAdmin, (req, res) => {
+  const groupId = Number(req.params.id);
+  const { userIdA, userIdB, mode } = req.body || {};
+  const group = db.prepare('SELECT * FROM groups WHERE id = ?').get(groupId);
+  if (!group) return res.status(404).json({ error: 'المجموعة غير موجودة' });
+  if (group.status === 'published') {
+    return res.status(400).json({ error: 'المجموعة منشورة بالفعل؛ قم بإلغاء النشر أولاً للتبديل' });
+  }
+
+  try {
+    if (mode === 'receivers') {
+      swapReceivers(groupId, userIdA, userIdB);
+    } else {
+      swapCircleMembers(groupId, userIdA, userIdB);
+    }
+    const updated = db.prepare('SELECT * FROM groups WHERE id = ?').get(groupId);
+    res.json({ group: hydrateGroup(updated) });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+router.post('/admin/groups/:id/publish', requireAuth, requireAdmin, (req, res) => {
+  const groupId = Number(req.params.id);
+  const group = db.prepare('SELECT * FROM groups WHERE id = ?').get(groupId);
+  if (!group) return res.status(404).json({ error: 'المجموعة غير موجودة' });
+
+  const memberCount = db
+    .prepare('SELECT COUNT(*) AS cnt FROM group_members WHERE group_id = ?')
+    .get(groupId).cnt;
+  const circleCount = db
+    .prepare('SELECT COUNT(*) AS cnt FROM circle_assignments WHERE group_id = ?')
+    .get(groupId).cnt;
+
+  if (memberCount < 2) {
+    return res.status(400).json({ error: 'يجب إضافة شخصين على الأقل للمجموعة قبل النشر' });
+  }
+  if (circleCount !== memberCount) {
+    return res.status(400).json({ error: 'يرجى عمل السيركل أولاً قبل الموافقة والنشر' });
+  }
+
+  db.prepare("UPDATE groups SET status = 'published', published_at = datetime('now') WHERE id = ?").run(
+    groupId
+  );
+  const updated = db.prepare('SELECT * FROM groups WHERE id = ?').get(groupId);
+
+  const memberIds = db
+    .prepare('SELECT user_id FROM group_members WHERE group_id = ?')
+    .all(groupId)
+    .map((r) => r.user_id);
+  sendPushToUsers(memberIds, {
+    title: `🎄 تم نشر سيركل ${group.name}!`,
+    body: 'ادخل الآن لتعرف الشخص الذي ستهديه وتبدأ الشات السري 🎁',
+    url: '/',
+  }).catch(() => {});
+
+  res.json({ group: hydrateGroup(updated) });
+});
+
+router.post('/admin/groups/:id/unpublish', requireAuth, requireAdmin, (req, res) => {
+  const groupId = Number(req.params.id);
+  const group = db.prepare('SELECT * FROM groups WHERE id = ?').get(groupId);
+  if (!group) return res.status(404).json({ error: 'المجموعة غير موجودة' });
+
+  db.prepare("UPDATE groups SET status = 'draft', published_at = NULL WHERE id = ?").run(groupId);
+  const updated = db.prepare('SELECT * FROM groups WHERE id = ?').get(groupId);
+  res.json({ group: hydrateGroup(updated) });
+});
+
+router.get('/admin/chats', requireAuth, requireAdmin, (req, res) => {
+  const revealIds = new Set(
+    String(req.query.revealIds || '')
+      .split(',')
+      .map((s) => Number(s.trim()))
+      .filter(Boolean)
+  );
+
+  const rows = db
+    .prepare(
+      `SELECT ca.id AS assignment_id, ca.giver_id, ca.receiver_id,
+              g.id AS group_id, g.name AS group_name,
+              gu.name AS giver_name, ru.name AS receiver_name
+       FROM circle_assignments ca
+       JOIN groups g ON g.id = ca.group_id
+       JOIN users gu ON gu.id = ca.giver_id
+       JOIN users ru ON ru.id = ca.receiver_id
+       WHERE g.status = 'published'
+       ORDER BY g.id DESC, ca.position ASC`
+    )
+    .all();
+
+  const lastMsgStmt = db.prepare(
+    'SELECT * FROM messages WHERE assignment_id = ? ORDER BY id DESC LIMIT 1'
+  );
+  const countMsgStmt = db.prepare(
+    'SELECT COUNT(*) AS cnt FROM messages WHERE assignment_id = ?'
+  );
+
+  const threads = rows.map((row) => {
+    const isSelfReceiver = req.user.id === row.receiver_id;
+    const reveal = !isSelfReceiver || revealIds.has(row.assignment_id);
+    const lastRaw = lastMsgStmt.get(row.assignment_id);
+    const messageCount = countMsgStmt.get(row.assignment_id).cnt;
+
+    let lastMessage = null;
+    if (lastRaw) {
+      const [projected] = projectMessages([lastRaw], req.user.id, row, 'admin', reveal);
+      lastMessage = projected;
+    }
+
+    return {
+      assignmentId: row.assignment_id,
+      groupId: row.group_id,
+      groupName: row.group_name,
+      isSelfReceiver,
+      revealed: reveal,
+      giverName: reveal ? row.giver_name : 'Secret Santa (مخفي لحمايتك)',
+      receiverName: row.receiver_name,
+      messageCount,
+      lastMessage,
+    };
+  });
+
+  res.json({ threads });
+});
+
+router.post('/admin/seed-demo', requireAuth, requireAdmin, (req, res) => {
+  const demoUsers = [
+    {
+      name: 'أحمد محسن',
+      phone: '01011111111',
+      gender: 'male',
+      birth_date: '1999-05-14',
+      wishlist: { items: ['سماعة بلوتوث', 'مج حراري للقهوة', 'تيشيرت قطن أسود'], notes: 'بحب الحاجات العملية واللون الكحلي أو الأسود' },
+      status: 'approved',
+    },
+    {
+      name: 'سارة عادل',
+      phone: '01022222222',
+      gender: 'female',
+      birth_date: '2000-11-03',
+      wishlist: { items: ['شمعة معطرة فانيليا', 'دفتر تخطيط 2027', 'إكسسوار فضي بسيط'], notes: 'بحب الهدايا الهادية والألوان الباستيل' },
+      status: 'approved',
+    },
+    {
+      name: 'يوسف طارق',
+      phone: '01033333333',
+      gender: 'male',
+      birth_date: '1998-08-22',
+      wishlist: { items: ['كتاب تنمية أو رواية', 'قهوة فرنسي أو إسبريسو', 'شرابات شتوي ملونة'], notes: 'مقاس 43 لو في حاجة للبس' },
+      status: 'approved',
+    },
+    {
+      name: 'مريم حسام',
+      phone: '01044444444',
+      gender: 'female',
+      birth_date: '2001-02-18',
+      wishlist: { items: ['برفان هادي', 'طقم شاي أو ماتشا', 'جراب موبايل لطيف'], notes: 'iPhone 15' },
+      status: 'approved',
+    },
+    {
+      name: 'كريم وليد',
+      phone: '01055555555',
+      gender: 'male',
+      birth_date: '1999-12-01',
+      wishlist: { items: ['كورة أو أدوات جيم', 'باور بانك صغير', 'شوكولاتة دارك'], notes: 'أي مفاجأة لطيفة من ذوقك!' },
+      status: 'pending',
+    },
+  ];
+
+  const pw = hashPassword('123456');
+  const insertUser = db.prepare(
+    `INSERT OR IGNORE INTO users (name, phone, password_hash, gender, birth_date, wishlist, status, role)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 'member')`
+  );
+
+  for (const u of demoUsers) {
+    insertUser.run(u.name, u.phone, pw, u.gender, u.birth_date, JSON.stringify(u.wishlist), u.status);
+  }
+
+  res.json({ ok: true, message: 'تم إضافة 5 مشاركين تجريبيين (4 معتمدين + 1 في الانتظار) بكلمة مرور 123456' });
+});
+
+// ---------------------------------------------------------------------------
+// Push Notifications & Group Announcements
+// ---------------------------------------------------------------------------
+router.get('/push/vapid-key', (req, res) => {
+  res.json({ publicKey: getPublicVapidKey() });
+});
+
+router.post('/push/subscribe', requireAuth, (req, res) => {
+  const { subscription } = req.body || {};
+  const endpoint = subscription?.endpoint;
+  const p256dh = subscription?.keys?.p256dh;
+  const auth = subscription?.keys?.auth;
+
+  if (!endpoint || !p256dh || !auth) {
+    return res.status(400).json({ error: 'بيانات اشتراك الإشعارات غير مكتملة' });
+  }
+
+  const ua = String(req.headers['user-agent'] || '').slice(0, 250);
+  db.prepare(
+    `INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth, user_agent)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(endpoint) DO UPDATE SET user_id = excluded.user_id, p256dh = excluded.p256dh, auth = excluded.auth`
+  ).run(req.user.id, endpoint, p256dh, auth, ua);
+
+  res.json({ ok: true });
+});
+
+router.post('/push/unsubscribe', requireAuth, (req, res) => {
+  const endpoint = req.body?.endpoint;
+  if (endpoint) {
+    db.prepare('DELETE FROM push_subscriptions WHERE endpoint = ? AND user_id = ?').run(
+      endpoint,
+      req.user.id
+    );
+  }
+  res.json({ ok: true });
+});
+
+router.post('/push/test', requireAuth, async (req, res) => {
+  const result = await sendPushToUsers([req.user.id], {
+    title: '🔔 تجربة إشعارات Secret Santa',
+    body: 'الإشعارات شغالة تمام على موبايلك! ستصلك تنبيهات الرسائل والإشعارات الجماعية هنا 🎅✨',
+    url: '/',
+  });
+  res.json({ ok: true, ...result });
+});
+
+router.get('/announcements', requireAuth, requireApproved, (req, res) => {
+  const rows = db
+    .prepare(
+      `SELECT a.*, g.name AS group_name, u.name AS sender_name,
+              CASE WHEN ar.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_read
+       FROM announcements a
+       LEFT JOIN groups g ON g.id = a.target_group_id
+       LEFT JOIN users u ON u.id = a.created_by
+       LEFT JOIN announcement_reads ar ON ar.announcement_id = a.id AND ar.user_id = ?
+       WHERE a.target_type = 'all'
+          OR (a.target_type = 'group' AND EXISTS (
+                SELECT 1 FROM group_members gm WHERE gm.group_id = a.target_group_id AND gm.user_id = ?
+              ))
+       ORDER BY a.id DESC
+       LIMIT 30`
+    )
+    .all(req.user.id, req.user.id);
+
+  const unreadCount = rows.filter((r) => !r.is_read).length;
+  res.json({ announcements: rows, unreadCount });
+});
+
+router.post('/announcements/read-all', requireAuth, requireApproved, (req, res) => {
+  const rows = db
+    .prepare(
+      `SELECT a.id FROM announcements a
+       WHERE a.target_type = 'all'
+          OR (a.target_type = 'group' AND EXISTS (
+                SELECT 1 FROM group_members gm WHERE gm.group_id = a.target_group_id AND gm.user_id = ?
+              ))`
+    )
+    .all(req.user.id);
+
+  const insert = db.prepare(
+    'INSERT OR IGNORE INTO announcement_reads (announcement_id, user_id) VALUES (?, ?)'
+  );
+  for (const r of rows) {
+    insert.run(r.id, req.user.id);
+  }
+  res.json({ ok: true });
+});
+
+router.get('/admin/announcements', requireAuth, requireAdmin, (req, res) => {
+  const rows = db
+    .prepare(
+      `SELECT a.*, g.name AS group_name, u.name AS sender_name
+       FROM announcements a
+       LEFT JOIN groups g ON g.id = a.target_group_id
+       LEFT JOIN users u ON u.id = a.created_by
+       ORDER BY a.id DESC
+       LIMIT 50`
+    )
+    .all();
+
+  const subscriberCount = db
+    .prepare('SELECT COUNT(DISTINCT user_id) AS cnt FROM push_subscriptions')
+    .get().cnt;
+
+  res.json({ announcements: rows, subscriberCount });
+});
+
+router.post('/admin/announcements', requireAuth, requireAdmin, async (req, res) => {
+  const { title, body, targetType, targetGroupId, alsoPostToChats } = req.body || {};
+  const cleanTitle = String(title || '').trim() || '📢 رسالة من Santa Claus';
+  const cleanBody = String(body || '').trim();
+  const mode = targetType === 'group' ? 'group' : 'all';
+  const gid = mode === 'group' ? Number(targetGroupId) : null;
+
+  if (!cleanBody) {
+    return res.status(400).json({ error: 'برجاء كتابة نص الرسالة أو الإشعار الجماعي' });
+  }
+  if (mode === 'group') {
+    const grp = db.prepare('SELECT id, name FROM groups WHERE id = ?').get(gid);
+    if (!grp) {
+      return res.status(400).json({ error: 'المجموعة المحددة غير موجودة' });
+    }
+  }
+
+  const ins = db
+    .prepare(
+      `INSERT INTO announcements (title, body, target_type, target_group_id, created_by)
+       VALUES (?, ?, ?, ?, ?)`
+    )
+    .run(cleanTitle, cleanBody, mode, gid, req.user.id);
+
+  let targetUsers = [];
+  if (mode === 'all') {
+    targetUsers = db
+      .prepare("SELECT id FROM users WHERE status = 'approved'")
+      .all()
+      .map((r) => r.id);
+  } else {
+    targetUsers = db
+      .prepare(
+        `SELECT gm.user_id AS id FROM group_members gm
+         JOIN users u ON u.id = gm.user_id
+         WHERE gm.group_id = ? AND u.status = 'approved'`
+      )
+      .all(gid)
+      .map((r) => r.id);
+  }
+
+  let postedChatsCount = 0;
+  if (alsoPostToChats) {
+    const assignments =
+      mode === 'all'
+        ? db
+            .prepare(
+              `SELECT ca.id FROM circle_assignments ca
+               JOIN groups g ON g.id = ca.group_id
+               WHERE g.status = 'published'`
+            )
+            .all()
+        : db
+            .prepare(
+              `SELECT ca.id FROM circle_assignments ca
+               JOIN groups g ON g.id = ca.group_id
+               WHERE g.status = 'published' AND ca.group_id = ?`
+            )
+            .all(gid);
+
+    const insertMsg = db.prepare(
+      "INSERT INTO messages (assignment_id, sender_user_id, sender_role, body) VALUES (?, ?, 'santa_claus', ?)"
+    );
+    const chatText = cleanTitle ? `📢 ${cleanTitle}\n${cleanBody}` : cleanBody;
+    for (const a of assignments) {
+      insertMsg.run(a.id, req.user.id, chatText);
+      broadcastAssignmentMessage(a.id);
+      postedChatsCount++;
+    }
+  }
+
+  broadcastEventToUsers(targetUsers, 'announcement', { id: Number(ins.lastInsertRowid) });
+
+  const pushUsers = targetUsers.filter((id) => id !== req.user.id);
+  const pushResult = await sendPushToUsers(pushUsers.length > 0 ? pushUsers : targetUsers, {
+    title: cleanTitle,
+    body: cleanBody,
+    url: '/',
+  });
+
+  const created = db
+    .prepare(
+      `SELECT a.*, g.name AS group_name, u.name AS sender_name
+       FROM announcements a
+       LEFT JOIN groups g ON g.id = a.target_group_id
+       LEFT JOIN users u ON u.id = a.created_by
+       WHERE a.id = ?`
+    )
+    .get(ins.lastInsertRowid);
+
+  res.status(201).json({
+    announcement: created,
+    targetCount: targetUsers.length,
+    postedChatsCount,
+    pushResult,
+  });
+});
+
+module.exports = router;
