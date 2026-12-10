@@ -136,16 +136,8 @@ function projectMessages(rows, viewerId, assignment, mode, revealOwnSanta = fals
 // Public / Info
 // ---------------------------------------------------------------------------
 router.get('/info', (req, res) => {
-  const approvedCount = db
-    .prepare("SELECT COUNT(*) AS cnt FROM users WHERE status = 'approved'")
-    .get().cnt;
-  const publishedGroupsCount = db
-    .prepare("SELECT COUNT(*) AS cnt FROM groups WHERE status = 'published'")
-    .get().cnt;
   res.json({
     appName: 'Secret Santa — شباب شبين الكوم',
-    approvedCount,
-    publishedGroupsCount,
   });
 });
 

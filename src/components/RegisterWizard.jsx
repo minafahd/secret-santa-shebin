@@ -120,11 +120,6 @@ export default function RegisterWizard({ initialMode = 'register', appInfo, onSu
               </p>
             </div>
           </div>
-          {appInfo && (
-            <div className="badge badge-admin" style={{ fontSize: '0.85rem', padding: '6px 12px' }}>
-              🎁 {appInfo.approvedCount} مشارك معتمد
-            </div>
-          )}
         </div>
       </div>
 
