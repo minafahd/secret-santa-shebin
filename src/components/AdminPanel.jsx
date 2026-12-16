@@ -55,6 +55,8 @@ export default function AdminPanel({ currentUser }) {
     memberIds: [],
   });
   const [editingGroupId, setEditingGroupId] = useState(null);
+  const [deletePreview, setDeletePreview] = useState(null);
+  const [deleteLoading, setDeleteLoading] = useState(false);
 
   // Swap selection per group: { [groupId]: [userIdA, userIdB] }
   const [swapSelection, setSwapSelection] = useState({});
@@ -122,14 +124,37 @@ export default function AdminPanel({ currentUser }) {
     }
   };
 
-  const handleDeleteUser = async (userId) => {
+  const requestDeleteUser = async (userId) => {
     setError('');
+    setDeleteLoading(true);
     try {
-      await apiRequest(`/admin/users/${userId}`, { method: 'DELETE' });
-      await loadAll();
-      showSuccess('تم حذف المستخدم');
+      const preview = await apiRequest(`/admin/users/${userId}/delete-preview`);
+      setDeletePreview(preview);
     } catch (err) {
       setError(err.message);
+    } finally {
+      setDeleteLoading(false);
+    }
+  };
+
+  const confirmDeleteUser = async () => {
+    if (!deletePreview?.user) return;
+    setError('');
+    setDeleteLoading(true);
+    try {
+      const res = await apiRequest(`/admin/users/${deletePreview.user.id}`, { method: 'DELETE' });
+      const hadReassign = (res.circleImpacts || []).some((c) => c.type === 'reassign');
+      setDeletePreview(null);
+      await loadAll();
+      showSuccess(
+        hadReassign
+          ? 'تم حذف العضو وترحيل هديته في السيركل بنجاح ✅'
+          : 'تم حذف المستخدم بنجاح'
+      );
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setDeleteLoading(false);
     }
   };
 
@@ -147,7 +172,28 @@ export default function AdminPanel({ currentUser }) {
   const approvedUsers = users.filter((u) => u.status === 'approved');
   const pendingUsers = users.filter((u) => u.status === 'pending');
 
+  const userGroupMap = new Map();
+  for (const g of groups) {
+    for (const m of g.members) {
+      if (!userGroupMap.has(m.id)) {
+        userGroupMap.set(m.id, {
+          id: g.id,
+          name: g.name,
+          hasCircle: g.circle.length > 0,
+          status: g.status,
+        });
+      }
+    }
+  }
+
+  const availableApprovedUsers = approvedUsers.filter((u) => {
+    const assigned = userGroupMap.get(u.id);
+    return !assigned || assigned.id === editingGroupId;
+  });
+
   const toggleNewGroupMember = (uid) => {
+    const assigned = userGroupMap.get(uid);
+    if (assigned && assigned.id !== editingGroupId) return;
     setNewGroup((prev) => {
       const exists = prev.memberIds.includes(uid);
       return {
@@ -444,12 +490,15 @@ export default function AdminPanel({ currentUser }) {
                     <th>الموبايل</th>
                     <th>النوع / الميلاد</th>
                     <th>الحالة</th>
+                    <th>المجموعة / السيركل</th>
                     <th>الصلاحية</th>
                     <th>إجراءات</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {users.map((u) => (
+                  {users.map((u) => {
+                    const ug = userGroupMap.get(u.id);
+                    return (
                     <tr key={u.id}>
                       <td>
                         <strong>{u.name}</strong>
@@ -463,6 +512,15 @@ export default function AdminPanel({ currentUser }) {
                         <span className={`badge badge-${u.status}`}>
                           {u.status === 'approved' ? 'معتمد' : u.status === 'pending' ? 'انتظار' : 'مرفوض'}
                         </span>
+                      </td>
+                      <td>
+                        {ug ? (
+                          <span className={`badge ${ug.hasCircle ? 'badge-santa' : 'badge-approved'}`}>
+                            {ug.hasCircle ? `🎁 ${ug.name}` : ug.name}
+                          </span>
+                        ) : (
+                          <span style={{ color: 'var(--text-muted)', fontSize: '0.82rem' }}>غير منضم</span>
+                        )}
                       </td>
                       <td>
                         {u.role === 'admin' ? (
@@ -507,7 +565,8 @@ export default function AdminPanel({ currentUser }) {
                             <button
                               type="button"
                               className="btn btn-danger-outline btn-sm"
-                              onClick={() => handleDeleteUser(u.id)}
+                              onClick={() => requestDeleteUser(u.id)}
+                              disabled={deleteLoading}
                               title="حذف"
                             >
                               <Trash2 size={14} />
@@ -516,7 +575,8 @@ export default function AdminPanel({ currentUser }) {
                         </div>
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -577,13 +637,15 @@ export default function AdminPanel({ currentUser }) {
                       setNewGroup((prev) => ({
                         ...prev,
                         memberIds:
-                          prev.memberIds.length === approvedUsers.length
+                          prev.memberIds.length === availableApprovedUsers.length
                             ? []
-                            : approvedUsers.map((u) => u.id),
+                            : availableApprovedUsers.map((u) => u.id),
                       }))
                     }
                   >
-                    {newGroup.memberIds.length === approvedUsers.length ? 'إلغاء تحديد الكل' : 'تحديد كل المعتمدين'}
+                    {availableApprovedUsers.length > 0 && newGroup.memberIds.length === availableApprovedUsers.length
+                      ? 'إلغاء تحديد الكل'
+                      : `تحديد كل المتاحين (${availableApprovedUsers.length})`}
                   </button>
                 </div>
 
@@ -592,16 +654,22 @@ export default function AdminPanel({ currentUser }) {
                 ) : (
                   <div className="chip-list">
                     {approvedUsers.map((u) => {
+                      const assigned = userGroupMap.get(u.id);
+                      const inOtherGroup = Boolean(assigned && assigned.id !== editingGroupId);
                       const selected = newGroup.memberIds.includes(u.id);
                       return (
                         <button
                           type="button"
                           key={u.id}
+                          disabled={inOtherGroup}
                           className={`chip ${selected ? 'selected' : ''}`}
+                          style={inOtherGroup ? { opacity: 0.55, cursor: 'not-allowed' } : undefined}
+                          title={inOtherGroup ? `مشترك بالفعل في مجموعة: ${assigned.name}` : undefined}
                           onClick={() => toggleNewGroupMember(u.id)}
                         >
                           {selected ? '✓ ' : ''}
                           {u.name} ({formatGender(u.gender)})
+                          {inOtherGroup ? ` — في: ${assigned.name}` : ''}
                         </button>
                       );
                     })}
@@ -949,6 +1017,83 @@ export default function AdminPanel({ currentUser }) {
                 ))}
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Delete User Confirmation Modal */}
+      {deletePreview && (
+        <div className="modal-backdrop" onClick={() => !deleteLoading && setDeletePreview(null)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <h3 style={{ marginTop: 0, color: 'var(--crimson-dark)', display: 'flex', alignItems: 'center', gap: 8 }}>
+              <Trash2 size={20} />
+              تأكيد حذف عضو
+            </h3>
+            <p style={{ margin: '0 0 12px', fontSize: '0.95rem' }}>
+              هل أنت متأكد من حذف <strong>{deletePreview.user.name}</strong> ({deletePreview.user.phone})؟
+            </p>
+
+            {deletePreview.inCircle ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginBottom: 16 }}>
+                {deletePreview.circleImpacts.map((imp) => (
+                  <div key={imp.groupId} className="alert alert-info" style={{ marginBottom: 0 }}>
+                    <div style={{ fontWeight: 800, marginBottom: 6 }}>
+                      ⚠️ هذا العضو مشترك في سيركل مجموعة: {imp.groupName}{' '}
+                      ({imp.groupStatus === 'published' ? 'منشورة' : 'مسودة'})
+                    </div>
+                    {imp.type === 'reassign' ? (
+                      <div style={{ fontSize: '0.9rem', lineHeight: 1.75 }}>
+                        <div>
+                          • كان يستلم هدية من: <strong>{imp.prevGiver.name}</strong>
+                        </div>
+                        <div>
+                          • وكان هيجيب هدية لـ: <strong>{imp.nextReceiver.name}</strong>
+                        </div>
+                        <div style={{ marginTop: 6, padding: '8px 10px', background: '#fff', borderRadius: 10, border: '1px solid #ebc978' }}>
+                          🔄 <strong>ترحيل الهدية عند المسح:</strong> هدية {deletePreview.user.name} هتترحل إلى{' '}
+                          <strong>{imp.nextReceiver.name}</strong>، يعني <strong>{imp.prevGiver.name}</strong> هيجيب هدية لـ{' '}
+                          <strong>{imp.nextReceiver.name}</strong> بدلاً منه (وهيفضل في السيركل {imp.remainingCount} أعضاء).
+                        </div>
+                      </div>
+                    ) : (
+                      <div style={{ fontSize: '0.9rem', lineHeight: 1.7 }}>
+                        لأن المتبقي بعد الحذف عضو واحد فقط (<strong>{imp.prevGiver.name}</strong>)، سيتم{' '}
+                        <strong>إلغاء السيركل الحالي</strong> وإرجاع المجموعة إلى مسودة.
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            ) : deletePreview.inGroup ? (
+              <div className="alert alert-info">
+                ℹ️ هذا العضو غير مشترك في سيركل مُولّد بعد، لكنه مضاف في مجموعة:{' '}
+                <strong>{deletePreview.memberships.map((m) => m.group_name).join('، ')}</strong> وسيتم إخراجه منها عند الحذف.
+              </div>
+            ) : (
+              <div className="alert alert-success">
+                ✅ هذا العضو غير مشترك في أي مجموعة أو سيركل حالياً.
+              </div>
+            )}
+
+            <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end' }}>
+              <button
+                type="button"
+                className="btn btn-outline"
+                disabled={deleteLoading}
+                onClick={() => setDeletePreview(null)}
+              >
+                إلغاء
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={deleteLoading}
+                onClick={confirmDeleteUser}
+              >
+                <Trash2 size={16} />
+                {deleteLoading ? 'جاري الحذف...' : 'تأكيد الحذف النهائي'}
+              </button>
+            </div>
           </div>
         </div>
       )}

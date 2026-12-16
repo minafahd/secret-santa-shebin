@@ -627,6 +627,78 @@ router.post('/admin/users/:id/role', requireAuth, requireAdmin, (req, res) => {
   res.json({ user: formatUser(updated) });
 });
 
+function getUserDeletePreview(targetId) {
+  const user = db.prepare('SELECT * FROM users WHERE id = ?').get(targetId);
+  if (!user) return null;
+
+  const memberships = db
+    .prepare(
+      `SELECT g.id AS group_id, g.name AS group_name, g.status AS group_status,
+              (SELECT COUNT(*) FROM group_members gm2 WHERE gm2.group_id = g.id) AS member_count
+       FROM group_members gm
+       JOIN groups g ON g.id = gm.group_id
+       WHERE gm.user_id = ?
+       ORDER BY g.id DESC`
+    )
+    .all(targetId);
+
+  const circleImpacts = [];
+  for (const m of memberships) {
+    const circleRows = db
+      .prepare(
+        `SELECT ca.id, ca.position, ca.giver_id, ca.receiver_id,
+                gu.name AS giver_name, ru.name AS receiver_name
+         FROM circle_assignments ca
+         JOIN users gu ON gu.id = ca.giver_id
+         JOIN users ru ON ru.id = ca.receiver_id
+         WHERE ca.group_id = ?
+         ORDER BY ca.position ASC`
+      )
+      .all(m.group_id);
+
+    const asGiver = circleRows.find((r) => r.giver_id === targetId);
+    const asReceiver = circleRows.find((r) => r.receiver_id === targetId);
+    if (!asGiver || !asReceiver) continue;
+
+    if (circleRows.length <= 2) {
+      circleImpacts.push({
+        groupId: m.group_id,
+        groupName: m.group_name,
+        groupStatus: m.group_status,
+        type: 'dissolve',
+        prevGiver: { id: asReceiver.giver_id, name: asReceiver.giver_name },
+        nextReceiver: { id: asGiver.receiver_id, name: asGiver.receiver_name },
+        remainingCount: circleRows.length - 1,
+      });
+    } else {
+      circleImpacts.push({
+        groupId: m.group_id,
+        groupName: m.group_name,
+        groupStatus: m.group_status,
+        type: 'reassign',
+        prevGiver: { id: asReceiver.giver_id, name: asReceiver.giver_name },
+        nextReceiver: { id: asGiver.receiver_id, name: asGiver.receiver_name },
+        remainingCount: circleRows.length - 1,
+      });
+    }
+  }
+
+  return {
+    user: formatUser(user),
+    inGroup: memberships.length > 0,
+    memberships,
+    inCircle: circleImpacts.length > 0,
+    circleImpacts,
+  };
+}
+
+router.get('/admin/users/:id/delete-preview', requireAuth, requireAdmin, (req, res) => {
+  const targetId = Number(req.params.id);
+  const preview = getUserDeletePreview(targetId);
+  if (!preview) return res.status(404).json({ error: 'المستخدم غير موجود' });
+  res.json(preview);
+});
+
 router.delete('/admin/users/:id', requireAuth, requireAdmin, (req, res) => {
   const targetId = Number(req.params.id);
   if (targetId === req.user.id) {
@@ -638,8 +710,68 @@ router.delete('/admin/users/:id', requireAuth, requireAdmin, (req, res) => {
     return res.status(400).json({ error: 'لا يمكن حذف الأدمن الرئيسي' });
   }
 
-  db.prepare('DELETE FROM users WHERE id = ?').run(targetId);
-  res.json({ ok: true });
+  const preview = getUserDeletePreview(targetId);
+  const notificationsToSend = [];
+
+  db.exec('BEGIN');
+  try {
+    for (const impact of preview.circleImpacts) {
+      if (impact.type === 'dissolve') {
+        db.prepare('DELETE FROM circle_assignments WHERE group_id = ?').run(impact.groupId);
+        db.prepare("UPDATE groups SET status = 'draft', published_at = NULL WHERE id = ?").run(
+          impact.groupId
+        );
+      } else {
+        const asReceiver = db
+          .prepare('SELECT id, position FROM circle_assignments WHERE group_id = ? AND receiver_id = ?')
+          .get(impact.groupId, targetId);
+        const asGiver = db
+          .prepare('SELECT id FROM circle_assignments WHERE group_id = ? AND giver_id = ?')
+          .get(impact.groupId, targetId);
+
+        if (asReceiver && asGiver) {
+          const insertPos = asReceiver.position;
+          db.prepare('DELETE FROM circle_assignments WHERE id IN (?, ?)').run(
+            asReceiver.id,
+            asGiver.id
+          );
+          db.prepare(
+            'INSERT INTO circle_assignments (group_id, position, giver_id, receiver_id) VALUES (?, ?, ?, ?)'
+          ).run(impact.groupId, insertPos, impact.prevGiver.id, impact.nextReceiver.id);
+
+          const remaining = db
+            .prepare('SELECT id FROM circle_assignments WHERE group_id = ? ORDER BY position ASC, id ASC')
+            .all(impact.groupId);
+          const updatePos = db.prepare('UPDATE circle_assignments SET position = ? WHERE id = ?');
+          remaining.forEach((row, idx) => updatePos.run(idx, row.id));
+
+          if (impact.groupStatus === 'published') {
+            notificationsToSend.push({
+              userId: impact.prevGiver.id,
+              groupName: impact.groupName,
+              nextReceiverName: impact.nextReceiver.name,
+            });
+          }
+        }
+      }
+    }
+
+    db.prepare('DELETE FROM users WHERE id = ?').run(targetId);
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    return res.status(500).json({ error: err.message });
+  }
+
+  for (const n of notificationsToSend) {
+    sendPushToUsers([n.userId], {
+      title: `🔄 تحديث في سيركل ${n.groupName}`,
+      body: `الشخص الذي ستشتري له الهدية الآن هو: ${n.nextReceiverName} 🎁`,
+      url: '/',
+    }).catch(() => {});
+  }
+
+  res.json({ ok: true, deletedUser: preview.user, circleImpacts: preview.circleImpacts });
 });
 
 // Groups & Circles
@@ -667,11 +799,49 @@ router.get('/admin/groups', requireAuth, requireAdmin, (req, res) => {
   res.json({ groups: groups.map(hydrateGroup) });
 });
 
+function ensureUniqueGroupMembership(memberIds, excludeGroupId = null) {
+  if (!Array.isArray(memberIds) || memberIds.length === 0) return;
+  const checkStmt = excludeGroupId
+    ? db.prepare(
+        `SELECT u.name AS user_name, g.name AS group_name
+         FROM group_members gm
+         JOIN users u ON u.id = gm.user_id
+         JOIN groups g ON g.id = gm.group_id
+         WHERE gm.user_id = ? AND gm.group_id != ?
+         LIMIT 1`
+      )
+    : db.prepare(
+        `SELECT u.name AS user_name, g.name AS group_name
+         FROM group_members gm
+         JOIN users u ON u.id = gm.user_id
+         JOIN groups g ON g.id = gm.group_id
+         WHERE gm.user_id = ?
+         LIMIT 1`
+      );
+
+  for (const uid of memberIds) {
+    const conflict = excludeGroupId
+      ? checkStmt.get(Number(uid), Number(excludeGroupId))
+      : checkStmt.get(Number(uid));
+    if (conflict) {
+      throw new Error(
+        `العضو "${conflict.user_name}" مشترك بالفعل في مجموعة "${conflict.group_name}" — لا يمكن إدخال شخص في أكثر من سيركل`
+      );
+    }
+  }
+}
+
 router.post('/admin/groups', requireAuth, requireAdmin, (req, res) => {
   const { name, description, budget, event_date, memberIds } = req.body || {};
   const cleanName = String(name || '').trim();
   if (cleanName.length < 2) {
     return res.status(400).json({ error: 'برجاء إدخال اسم المجموعة' });
+  }
+
+  try {
+    ensureUniqueGroupMembership(memberIds, null);
+  } catch (err) {
+    return res.status(400).json({ error: err.message });
   }
 
   db.exec('BEGIN');
@@ -734,6 +904,7 @@ router.put('/admin/groups/:id', requireAuth, requireAdmin, (req, res) => {
       if (group.status === 'published') {
         throw new Error('لا يمكن تغيير أعضاء مجموعة منشورة؛ قم بإلغاء النشر أولاً');
       }
+      ensureUniqueGroupMembership(memberIds, groupId);
       db.prepare('DELETE FROM group_members WHERE group_id = ?').run(groupId);
       db.prepare('DELETE FROM circle_assignments WHERE group_id = ?').run(groupId);
       const insertMember = db.prepare(
