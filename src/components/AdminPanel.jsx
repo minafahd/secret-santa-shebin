@@ -7,27 +7,24 @@ import {
   Check,
   UserCheck,
   UserX,
-  Shield,
-  ShieldOff,
   Shuffle,
   ArrowLeftRight,
   Rocket,
   Plus,
   Trash2,
   Wand2,
-  EyeOff,
   Share2,
   Megaphone,
   Send,
 } from 'lucide-react';
 import { apiRequest, formatAge, formatGender, formatTime, subscribeChatStream } from '../api';
-import ChatRoom from './ChatRoom';
+import SantaChatModerator from './SantaChatModerator';
 
 export default function AdminPanel({ currentUser }) {
   const [subtab, setSubtab] = useState('users'); // 'users' | 'groups' | 'chats'
   const [users, setUsers] = useState([]);
   const [groups, setGroups] = useState([]);
-  const [adminThreads, setAdminThreads] = useState([]);
+  const [adminThreadsCountUnused] = useState(0);
   const [announcements, setAnnouncements] = useState([]);
   const [pushSubscriberCount, setPushSubscriberCount] = useState(0);
   const [broadcastForm, setBroadcastForm] = useState({
@@ -38,9 +35,7 @@ export default function AdminPanel({ currentUser }) {
     alsoPostToChats: false,
   });
   const [sendingBroadcast, setSendingBroadcast] = useState(false);
-  const [selectedThreadId, setSelectedThreadId] = useState(null);
-  const [revealedIds, setRevealedIds] = useState([]);
-  const [groupFilter, setGroupFilter] = useState('all');
+  const [chatThreadCount, setChatThreadCount] = useState(0);
 
   const [copied, setCopied] = useState(false);
   const [notice, setNotice] = useState('');
@@ -68,17 +63,14 @@ export default function AdminPanel({ currentUser }) {
       const [uRes, gRes, cRes, aRes] = await Promise.all([
         apiRequest('/admin/users'),
         apiRequest('/admin/groups'),
-        apiRequest(`/admin/chats?revealIds=${revealedIds.join(',')}`),
+        apiRequest('/admin/chats'),
         apiRequest('/admin/announcements'),
       ]);
       setUsers(uRes.users);
       setGroups(gRes.groups);
-      setAdminThreads(cRes.threads);
+      setChatThreadCount((cRes.threads || []).length);
       setAnnouncements(aRes.announcements);
       setPushSubscriberCount(aRes.subscriberCount || 0);
-      if (!selectedThreadId && cRes.threads.length > 0) {
-        setSelectedThreadId(cRes.threads[0].assignmentId);
-      }
     } catch (err) {
       setError(err.message);
     }
@@ -86,16 +78,16 @@ export default function AdminPanel({ currentUser }) {
 
   useEffect(() => {
     loadAll();
-  }, [revealedIds.join(',')]);
+  }, []);
 
   useEffect(() => {
     const unsub = subscribeChatStream(() => {
-      apiRequest(`/admin/chats?revealIds=${revealedIds.join(',')}`)
-        .then((cRes) => setAdminThreads(cRes.threads))
+      apiRequest('/admin/chats')
+        .then((cRes) => setChatThreadCount((cRes.threads || []).length))
         .catch(() => {});
     });
     return unsub;
-  }, [revealedIds.join(',')]);
+  }, []);
 
   const showSuccess = (msg) => {
     setError('');
@@ -331,18 +323,7 @@ export default function AdminPanel({ currentUser }) {
     }
   };
 
-  const toggleRevealThread = (assignmentId) => {
-    setRevealedIds((prev) =>
-      prev.includes(assignmentId) ? prev.filter((id) => id !== assignmentId) : [...prev, assignmentId]
-    );
-  };
-
-  const filteredThreads =
-    groupFilter === 'all'
-      ? adminThreads
-      : adminThreads.filter((t) => String(t.groupId) === String(groupFilter));
-
-  const selectedAdminThread = adminThreads.find((t) => t.assignmentId === selectedThreadId);
+  const toggleRevealThreadUnused = () => {};
 
   return (
     <div>
@@ -401,7 +382,7 @@ export default function AdminPanel({ currentUser }) {
           onClick={() => setSubtab('chats')}
         >
           <MessageSquareHeart size={17} />
-          غرفة Santa Claus للشات ({adminThreads.length})
+          غرفة Santa Claus للشات ({chatThreadCount})
         </button>
         <button
           type="button"
@@ -479,7 +460,8 @@ export default function AdminPanel({ currentUser }) {
           <div className="card">
             <h2 style={{ marginTop: 0 }}>كل الأعضاء وإدارة الأدمن ({users.length})</h2>
             <p style={{ color: 'var(--text-muted)', fontSize: '0.88rem', marginTop: 0 }}>
-              يمكنك ترقية أي عضو معتمد إلى <strong>أدمن</strong> ليساعدك في الموافقات وفتح حوارات في الشات باسم{' '}
+              يمكنك ترقية أي عضو معتمد إلى <strong>مسؤول شات (Santa Claus)</strong> للرد وفتح الحوار في الشات فقط، أو إلى{' '}
+              <strong>أدمن كامل</strong> لإدارة المجموعات والطلبات. جميع مسؤولي الشات والأدمن يظهرون في الشات بنفس اسم{' '}
               <strong>Santa Claus</strong>.
             </p>
             <div className="table-wrap">
@@ -524,13 +506,15 @@ export default function AdminPanel({ currentUser }) {
                       </td>
                       <td>
                         {u.role === 'admin' ? (
-                          <span className="badge badge-admin">⭐ أدمن</span>
+                          <span className="badge badge-admin">⭐ أدمن كامل</span>
+                        ) : u.role === 'chat_mod' ? (
+                          <span className="badge badge-santa">🎅 مسؤول شات (Santa Claus)</span>
                         ) : (
                           <span>مشارك</span>
                         )}
                       </td>
                       <td>
-                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
                           {u.status !== 'approved' && (
                             <button
                               type="button"
@@ -541,25 +525,19 @@ export default function AdminPanel({ currentUser }) {
                             </button>
                           )}
                           {u.status === 'approved' && !u.is_super_admin && (
-                            <button
-                              type="button"
-                              className="btn btn-outline btn-sm"
-                              onClick={() =>
-                                handleUserAction(u.id, 'role', {
-                                  role: u.role === 'admin' ? 'member' : 'admin',
-                                })
+                            <select
+                              className="form-control"
+                              aria-label={`صلاحية ${u.name}`}
+                              style={{ width: 'auto', padding: '5px 10px', fontSize: '0.82rem' }}
+                              value={u.role}
+                              onChange={(e) =>
+                                handleUserAction(u.id, 'role', { role: e.target.value })
                               }
                             >
-                              {u.role === 'admin' ? (
-                                <>
-                                  <ShieldOff size={14} /> سحب الأدمن
-                                </>
-                              ) : (
-                                <>
-                                  <Shield size={14} /> ترقية لأدمن
-                                </>
-                              )}
-                            </button>
+                              <option value="member">مشارك عادي</option>
+                              <option value="chat_mod">مسؤول شات (Santa Claus)</option>
+                              <option value="admin">أدمن كامل</option>
+                            </select>
                           )}
                           {u.id !== currentUser.id && !u.is_super_admin && (
                             <button
@@ -837,82 +815,7 @@ export default function AdminPanel({ currentUser }) {
       )}
 
       {/* TAB 3: SANTA CLAUS CHAT MODERATOR */}
-      {subtab === 'chats' && (
-        <div>
-          <div className="card" style={{ marginBottom: 16, padding: 14 }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
-              <div>
-                <strong>🎅 مشاركة الأدمن في الشات باسم Santa Claus:</strong>{' '}
-                <span style={{ fontSize: '0.88rem', color: 'var(--text-muted)' }}>
-                  تقدر تدخل أي محادثة بين الطرفين وتفتح حوار أو تبعت تلميحات باسم <strong>Santa Claus</strong>.
-                </span>
-              </div>
-              <select
-                className="form-control"
-                style={{ width: 'auto', minWidth: 200 }}
-                value={groupFilter}
-                onChange={(e) => setGroupFilter(e.target.value)}
-              >
-                <option value="all">كل المجموعات المنشورة</option>
-                {groups
-                  .filter((g) => g.status === 'published')
-                  .map((g) => (
-                    <option key={g.id} value={g.id}>
-                      {g.name}
-                    </option>
-                  ))}
-              </select>
-            </div>
-          </div>
-
-          <div className="chat-layout">
-            <div className="thread-list">
-              {filteredThreads.length === 0 ? (
-                <div className="card-soft">لا توجد محادثات بعد — قم بنشر مجموعة أولاً لتفعيل الشات.</div>
-              ) : (
-                filteredThreads.map((t) => (
-                  <button
-                    type="button"
-                    key={t.assignmentId}
-                    className={`thread-item ${selectedThreadId === t.assignmentId ? 'active' : ''}`}
-                    onClick={() => setSelectedThreadId(t.assignmentId)}
-                  >
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-                      <span className="badge badge-approved" style={{ fontSize: '0.72rem' }}>
-                        {t.groupName}
-                      </span>
-                      <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                        {t.messageCount} رسالة
-                      </span>
-                    </div>
-                    <div style={{ fontWeight: 800, fontSize: '0.92rem' }}>
-                      {t.isSelfReceiver && !t.revealed ? (
-                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                          <EyeOff size={14} color="#c81e32" /> هديتك إنت ➔ {t.receiverName}
-                        </span>
-                      ) : (
-                        `${t.giverName} ➔ ${t.receiverName}`
-                      )}
-                    </div>
-                    {t.lastMessage && (
-                      <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginTop: 4, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                        <strong>{t.lastMessage.display_sender_name}:</strong> {t.lastMessage.body}
-                      </div>
-                    )}
-                  </button>
-                ))
-              )}
-            </div>
-
-            <ChatRoom
-              assignmentId={selectedThreadId}
-              mode="admin"
-              revealOwnSanta={selectedAdminThread ? revealedIds.includes(selectedAdminThread.assignmentId) : false}
-              onToggleReveal={() => selectedAdminThread && toggleRevealThread(selectedAdminThread.assignmentId)}
-            />
-          </div>
-        </div>
-      )}
+      {subtab === 'chats' && <SantaChatModerator />}
 
       {/* TAB 4: BROADCAST / GROUP NOTIFICATIONS */}
       {subtab === 'broadcast' && (

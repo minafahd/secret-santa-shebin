@@ -15,6 +15,7 @@ const {
   requireAuth,
   requireApproved,
   requireAdmin,
+  requireChatModerator,
 } = require('./auth');
 const {
   generateCircle,
@@ -67,7 +68,9 @@ function broadcastAssignmentMessage(assignmentId) {
     .get(assignmentId);
   if (!assignment) return;
 
-  const admins = db.prepare("SELECT id FROM users WHERE role = 'admin' AND status = 'approved'").all();
+  const admins = db
+    .prepare("SELECT id FROM users WHERE role IN ('admin', 'chat_mod') AND status = 'approved'")
+    .all();
   const targetUserIds = new Set([assignment.giver_id, assignment.receiver_id, ...admins.map((a) => a.id)]);
   broadcastEventToUsers(targetUserIds, 'message', { assignmentId: Number(assignmentId) });
 }
@@ -410,7 +413,7 @@ router.get('/chat/threads', requireAuth, requireApproved, (req, res) => {
     };
   });
 
-  res.json({ threads });
+  res.json({ threads, groups: publishedGroups });
 });
 
 router.get('/chat/threads/:assignmentId/messages', requireAuth, requireApproved, (req, res) => {
@@ -436,8 +439,8 @@ router.get('/chat/threads/:assignmentId/messages', requireAuth, requireApproved,
   }
 
   if (mode === 'admin') {
-    if (req.user.role !== 'admin') {
-      return res.status(403).json({ error: 'صلاحية الأدمن مطلوبة' });
+    if (req.user.role !== 'admin' && req.user.role !== 'chat_mod') {
+      return res.status(403).json({ error: 'صلاحية الأدمن أو مسؤول الشات مطلوبة' });
     }
   } else if (req.user.id !== assignment.giver_id && req.user.id !== assignment.receiver_id) {
     return res.status(403).json({ error: 'غير مصرح لك بالوصول لهذه المحادثة' });
@@ -508,8 +511,8 @@ router.post('/chat/threads/:assignmentId/messages', requireAuth, requireApproved
   const viewMode = mode === 'admin' ? 'admin' : 'participant';
 
   if (viewMode === 'admin') {
-    if (req.user.role !== 'admin') {
-      return res.status(403).json({ error: 'صلاحية الأدمن مطلوبة للإرسال باسم Santa Claus' });
+    if (req.user.role !== 'admin' && req.user.role !== 'chat_mod') {
+      return res.status(403).json({ error: 'صلاحية الأدمن أو مسؤول الشات مطلوبة للإرسال باسم Santa Claus' });
     }
     senderRole = 'santa_claus';
   } else if (req.user.id === assignment.giver_id) {
@@ -601,19 +604,19 @@ router.post('/admin/users/:id/reject', requireAuth, requireAdmin, (req, res) => 
 router.post('/admin/users/:id/role', requireAuth, requireAdmin, (req, res) => {
   const targetId = Number(req.params.id);
   const { role } = req.body || {};
-  if (role !== 'admin' && role !== 'member') {
+  if (role !== 'admin' && role !== 'chat_mod' && role !== 'member') {
     return res.status(400).json({ error: 'الدور غير صحيح' });
   }
 
   const user = db.prepare('SELECT * FROM users WHERE id = ?').get(targetId);
   if (!user) return res.status(404).json({ error: 'المستخدم غير موجود' });
-  if (user.status !== 'approved' && role === 'admin') {
-    return res.status(400).json({ error: 'يجب الموافقة على الحساب أولاً قبل ترقيته لأدمن' });
+  if (user.status !== 'approved' && role !== 'member') {
+    return res.status(400).json({ error: 'يجب الموافقة على الحساب أولاً قبل منحه صلاحية إشراف' });
   }
-  if (user.is_super_admin && role === 'member' && !req.user.is_super_admin) {
+  if (user.is_super_admin && role !== 'admin' && !req.user.is_super_admin) {
     return res.status(403).json({ error: 'لا يمكن سحب صلاحية الأدمن الرئيسي' });
   }
-  if (role === 'member' && user.role === 'admin') {
+  if (role !== 'admin' && user.role === 'admin') {
     const adminCount = db
       .prepare("SELECT COUNT(*) AS cnt FROM users WHERE role = 'admin' AND status = 'approved'")
       .get().cnt;
@@ -1022,13 +1025,17 @@ router.post('/admin/groups/:id/unpublish', requireAuth, requireAdmin, (req, res)
   res.json({ group: hydrateGroup(updated) });
 });
 
-router.get('/admin/chats', requireAuth, requireAdmin, (req, res) => {
+router.get('/admin/chats', requireAuth, requireChatModerator, (req, res) => {
   const revealIds = new Set(
     String(req.query.revealIds || '')
       .split(',')
       .map((s) => Number(s.trim()))
       .filter(Boolean)
   );
+
+  const publishedGroups = db
+    .prepare("SELECT id, name FROM groups WHERE status = 'published' ORDER BY id DESC")
+    .all();
 
   const rows = db
     .prepare(
@@ -1076,7 +1083,7 @@ router.get('/admin/chats', requireAuth, requireAdmin, (req, res) => {
     };
   });
 
-  res.json({ threads });
+  res.json({ threads, groups: publishedGroups });
 });
 
 router.post('/admin/seed-demo', requireAuth, requireAdmin, (req, res) => {

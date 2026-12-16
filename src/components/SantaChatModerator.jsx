@@ -1,0 +1,133 @@
+import React, { useEffect, useState } from 'react';
+import { EyeOff } from 'lucide-react';
+import { apiRequest, subscribeChatStream } from '../api';
+import ChatRoom from './ChatRoom';
+
+export default function SantaChatModerator() {
+  const [threads, setThreads] = useState([]);
+  const [groups, setGroups] = useState([]);
+  const [selectedThreadId, setSelectedThreadId] = useState(null);
+  const [revealedIds, setRevealedIds] = useState([]);
+  const [groupFilter, setGroupFilter] = useState('all');
+  const [error, setError] = useState('');
+
+  const loadChats = async () => {
+    try {
+      const res = await apiRequest(`/admin/chats?revealIds=${revealedIds.join(',')}`);
+      setThreads(res.threads || []);
+      setGroups(res.groups || []);
+      setError('');
+      if (!selectedThreadId && res.threads?.length > 0) {
+        setSelectedThreadId(res.threads[0].assignmentId);
+      }
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  useEffect(() => {
+    loadChats();
+  }, [revealedIds.join(',')]);
+
+  useEffect(() => {
+    const unsub = subscribeChatStream(() => {
+      apiRequest(`/admin/chats?revealIds=${revealedIds.join(',')}`)
+        .then((res) => {
+          setThreads(res.threads || []);
+          setGroups(res.groups || []);
+        })
+        .catch(() => {});
+    });
+    return unsub;
+  }, [revealedIds.join(',')]);
+
+  const toggleRevealThread = (assignmentId) => {
+    setRevealedIds((prev) =>
+      prev.includes(assignmentId) ? prev.filter((id) => id !== assignmentId) : [...prev, assignmentId]
+    );
+  };
+
+  const filteredThreads =
+    groupFilter === 'all'
+      ? threads
+      : threads.filter((t) => String(t.groupId) === String(groupFilter));
+
+  const selectedThread = threads.find((t) => t.assignmentId === selectedThreadId);
+
+  return (
+    <div>
+      {error && <div className="alert alert-error">{error}</div>}
+
+      <div className="card" style={{ marginBottom: 16, padding: 14 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
+          <div>
+            <strong>🎅 غرفة Santa Claus للشات:</strong>{' '}
+            <span style={{ fontSize: '0.88rem', color: 'var(--text-muted)' }}>
+              تقدر تدخل أي محادثة بين الطرفين وتفتح حوار أو تبعت تلميحات باسم <strong>Santa Claus</strong> (جميع مسؤولي الشات والأدمن يظهرون بنفس اسم Santa Claus).
+            </span>
+          </div>
+          <select
+            className="form-control"
+            style={{ width: 'auto', minWidth: 200 }}
+            value={groupFilter}
+            onChange={(e) => setGroupFilter(e.target.value)}
+          >
+            <option value="all">كل المجموعات المنشورة</option>
+            {groups.map((g) => (
+              <option key={g.id} value={g.id}>
+                {g.name}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+
+      <div className="chat-layout">
+        <div className="thread-list">
+          {filteredThreads.length === 0 ? (
+            <div className="card-soft">لا توجد محادثات بعد — قم بنشر مجموعة أولاً لتفعيل الشات.</div>
+          ) : (
+            filteredThreads.map((t) => (
+              <button
+                type="button"
+                key={t.assignmentId}
+                className={`thread-item ${selectedThreadId === t.assignmentId ? 'active' : ''}`}
+                onClick={() => setSelectedThreadId(t.assignmentId)}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                  <span className="badge badge-approved" style={{ fontSize: '0.72rem' }}>
+                    {t.groupName}
+                  </span>
+                  <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                    {t.messageCount} رسالة
+                  </span>
+                </div>
+                <div style={{ fontWeight: 800, fontSize: '0.92rem' }}>
+                  {t.isSelfReceiver && !t.revealed ? (
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                      <EyeOff size={14} color="#c81e32" /> هديتك إنت ➔ {t.receiverName}
+                    </span>
+                  ) : (
+                    `${t.giverName} ➔ ${t.receiverName}`
+                  )}
+                </div>
+                {t.lastMessage && (
+                  <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginTop: 4, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                    <strong>{t.lastMessage.display_sender_name}:</strong> {t.lastMessage.body}
+                  </div>
+                )}
+              </button>
+            ))
+          )}
+        </div>
+
+        <ChatRoom
+          assignmentId={selectedThreadId}
+          mode="admin"
+          revealOwnSanta={selectedThread ? revealedIds.includes(selectedThread.assignmentId) : false}
+          onToggleReveal={() => selectedThread && toggleRevealThread(selectedThread.assignmentId)}
+        />
+      </div>
+    </div>
+  );
+}

@@ -70,6 +70,17 @@ function requireAdmin(req, res, next) {
   next();
 }
 
+function requireChatModerator(req, res, next) {
+  if (
+    !req.user ||
+    req.user.status !== 'approved' ||
+    (req.user.role !== 'admin' && req.user.role !== 'chat_mod')
+  ) {
+    return res.status(403).json({ error: 'هذه الصلاحية للأدمن أو مسؤول الشات فقط' });
+  }
+  next();
+}
+
 module.exports = {
   createSession,
   deleteSession,
@@ -78,4 +89,5 @@ module.exports = {
   requireAuth,
   requireApproved,
   requireAdmin,
+  requireChatModerator,
 };

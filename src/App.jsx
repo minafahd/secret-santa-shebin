@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import { LogOut, Shield, Gift, Smartphone } from 'lucide-react';
+import { LogOut, Shield, Gift, Smartphone, MessageSquareHeart } from 'lucide-react';
 import { apiRequest, getToken, setToken } from './api';
 import RegisterWizard from './components/RegisterWizard';
 import PendingScreen from './components/PendingScreen';
 import ParticipantView from './components/ParticipantView';
 import AdminPanel from './components/AdminPanel';
+import SantaChatModerator from './components/SantaChatModerator';
 import InstallAndPushBanner from './components/InstallAndPushBanner';
 
 export default function App() {
@@ -44,6 +45,8 @@ export default function App() {
           setUser(me.user);
           if (me.user.role === 'admin') {
             setView('admin');
+          } else if (me.user.role === 'chat_mod') {
+            setView('santa_chat');
           }
         } catch {
           setToken('');
@@ -56,7 +59,13 @@ export default function App() {
 
   const handleAuthSuccess = (loggedUser) => {
     setUser(loggedUser);
-    setView(loggedUser.role === 'admin' ? 'admin' : 'participant');
+    if (loggedUser.role === 'admin') {
+      setView('admin');
+    } else if (loggedUser.role === 'chat_mod') {
+      setView('santa_chat');
+    } else {
+      setView('participant');
+    }
   };
 
   const handleLogout = async () => {
@@ -118,6 +127,27 @@ export default function App() {
                     أهلاً، {user.name}
                   </span>
 
+                  {user.status === 'approved' && user.role === 'chat_mod' && (
+                    <>
+                      <button
+                        type="button"
+                        className={`nav-pill ${view === 'santa_chat' ? 'active' : ''}`}
+                        onClick={() => setView('santa_chat')}
+                      >
+                        <MessageSquareHeart size={16} />
+                        غرفة Santa Claus
+                      </button>
+                      <button
+                        type="button"
+                        className={`nav-pill ${view === 'participant' ? 'active' : ''}`}
+                        onClick={() => setView('participant')}
+                      >
+                        <Gift size={16} />
+                        لعبتي والشات
+                      </button>
+                    </>
+                  )}
+
                   {user.status === 'approved' && user.role === 'admin' && (
                     <>
                       <button
@@ -176,6 +206,8 @@ export default function App() {
             <PendingScreen user={user} onRefreshUser={setUser} />
           ) : user.role === 'admin' && view === 'admin' ? (
             <AdminPanel currentUser={user} />
+          ) : user.role === 'chat_mod' && view === 'santa_chat' ? (
+            <SantaChatModerator />
           ) : (
             <ParticipantView user={user} onRefreshUser={setUser} />
           )}

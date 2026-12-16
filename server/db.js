@@ -24,7 +24,7 @@ db.exec(`
     birth_date TEXT NOT NULL,
     wishlist TEXT NOT NULL DEFAULT '{"items":[],"notes":""}',
     status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'approved', 'rejected')),
-    role TEXT NOT NULL DEFAULT 'member' CHECK(role IN ('member', 'admin')),
+    role TEXT NOT NULL DEFAULT 'member' CHECK(role IN ('member', 'chat_mod', 'admin')),
     is_super_admin INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
@@ -106,6 +106,41 @@ db.exec(`
     PRIMARY KEY (announcement_id, user_id)
   );
 `);
+
+// Migrate existing users table if CHECK constraint predates 'chat_mod'
+const usersTableSql =
+  db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'users'").get()?.sql || '';
+if (usersTableSql && !usersTableSql.includes('chat_mod')) {
+  db.exec('PRAGMA foreign_keys = OFF;');
+  db.exec('BEGIN;');
+  try {
+    db.exec(`
+      CREATE TABLE users_new (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        phone TEXT NOT NULL UNIQUE,
+        password_hash TEXT NOT NULL,
+        gender TEXT NOT NULL CHECK(gender IN ('male', 'female')),
+        birth_date TEXT NOT NULL,
+        wishlist TEXT NOT NULL DEFAULT '{"items":[],"notes":""}',
+        status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'approved', 'rejected')),
+        role TEXT NOT NULL DEFAULT 'member' CHECK(role IN ('member', 'chat_mod', 'admin')),
+        is_super_admin INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+      INSERT INTO users_new (id, name, phone, password_hash, gender, birth_date, wishlist, status, role, is_super_admin, created_at)
+      SELECT id, name, phone, password_hash, gender, birth_date, wishlist, status, role, is_super_admin, created_at FROM users;
+      DROP TABLE users;
+      ALTER TABLE users_new RENAME TO users;
+      COMMIT;
+    `);
+  } catch (err) {
+    db.exec('ROLLBACK;');
+    throw err;
+  } finally {
+    db.exec('PRAGMA foreign_keys = ON;');
+  }
+}
 
 function hashPassword(password) {
   const salt = crypto.randomBytes(16).toString('hex');
