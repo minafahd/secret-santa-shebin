@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Gift, MessageCircle, User, Sparkles, Calendar, Save, CheckCircle2 } from 'lucide-react';
+import { Gift, MessageCircle, User, Sparkles, Calendar, Save, CheckCircle2, KeyRound } from 'lucide-react';
 import { apiRequest, formatAge, formatGender, subscribeChatStream } from '../api';
 import ChatRoom from './ChatRoom';
 import WishlistEditor from './WishlistEditor';
@@ -19,6 +19,11 @@ export default function ParticipantView({ user, onRefreshUser }) {
   const [wishlist, setWishlist] = useState(user.wishlist || { items: [], notes: '' });
   const [savingProfile, setSavingProfile] = useState(false);
   const [profileMsg, setProfileMsg] = useState('');
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [savingPassword, setSavingPassword] = useState(false);
+  const [passwordMsg, setPasswordMsg] = useState('');
+  const [passwordErr, setPasswordErr] = useState('');
 
   const loadData = async () => {
     try {
@@ -72,6 +77,26 @@ export default function ParticipantView({ user, onRefreshUser }) {
       setProfileMsg(err.message);
     } finally {
       setSavingProfile(false);
+    }
+  };
+
+  const handleChangeOwnPassword = async (e) => {
+    e.preventDefault();
+    setSavingPassword(true);
+    setPasswordMsg('');
+    setPasswordErr('');
+    try {
+      await apiRequest('/auth/me', {
+        method: 'PUT',
+        body: { current_password: currentPassword, new_password: newPassword },
+      });
+      setCurrentPassword('');
+      setNewPassword('');
+      setPasswordMsg('تم تغيير كلمة المرور الخاصة بك بنجاح 🔐');
+    } catch (err) {
+      setPasswordErr(err.message);
+    } finally {
+      setSavingPassword(false);
     }
   };
 
@@ -266,54 +291,94 @@ export default function ParticipantView({ user, onRefreshUser }) {
       )}
 
       {tab === 'profile' && (
-        <div className="card" style={{ maxWidth: 720 }}>
-          <h2 style={{ marginTop: 0 }}>ملفي الشخصي وقائمة الأمنيات</h2>
-          {profileMsg && (
-            <div className="alert alert-success" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <CheckCircle2 size={18} />
-              {profileMsg}
-            </div>
-          )}
-          <form onSubmit={handleSaveProfile}>
-            <div className="grid-2">
-              <div className="form-group">
-                <label className="form-label">الاسم</label>
-                <input
-                  type="text"
-                  className="form-control"
-                  value={profileName}
-                  onChange={(e) => setProfileName(e.target.value)}
-                />
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 18, maxWidth: 720 }}>
+          <div className="card">
+            <h2 style={{ marginTop: 0 }}>ملفي الشخصي وقائمة الأمنيات</h2>
+            {profileMsg && (
+              <div className="alert alert-success" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <CheckCircle2 size={18} />
+                {profileMsg}
+              </div>
+            )}
+            <form onSubmit={handleSaveProfile}>
+              <div className="grid-2">
+                <div className="form-group">
+                  <label className="form-label">الاسم</label>
+                  <input
+                    type="text"
+                    className="form-control"
+                    value={profileName}
+                    onChange={(e) => setProfileName(e.target.value)}
+                  />
+                </div>
+                <div className="form-group">
+                  <label className="form-label">تاريخ الميلاد</label>
+                  <input
+                    type="date"
+                    className="form-control"
+                    value={profileBirthDate}
+                    onChange={(e) => setProfileBirthDate(e.target.value)}
+                  />
+                </div>
               </div>
               <div className="form-group">
-                <label className="form-label">تاريخ الميلاد</label>
-                <input
-                  type="date"
+                <label className="form-label">النوع</label>
+                <select
                   className="form-control"
-                  value={profileBirthDate}
-                  onChange={(e) => setProfileBirthDate(e.target.value)}
-                />
+                  value={profileGender}
+                  onChange={(e) => setProfileGender(e.target.value)}
+                >
+                  <option value="male">ذكر</option>
+                  <option value="female">أنثى</option>
+                </select>
               </div>
-            </div>
-            <div className="form-group">
-              <label className="form-label">النوع</label>
-              <select
-                className="form-control"
-                value={profileGender}
-                onChange={(e) => setProfileGender(e.target.value)}
-              >
-                <option value="male">ذكر</option>
-                <option value="female">أنثى</option>
-              </select>
-            </div>
-            <WishlistEditor value={wishlist} onChange={setWishlist} />
-            <div style={{ marginTop: 18 }}>
-              <button type="submit" className="btn btn-emerald" disabled={savingProfile}>
-                <Save size={17} />
-                {savingProfile ? 'جاري الحفظ...' : 'حفظ التعديلات'}
+              <WishlistEditor value={wishlist} onChange={setWishlist} />
+              <div style={{ marginTop: 18 }}>
+                <button type="submit" className="btn btn-emerald" disabled={savingProfile}>
+                  <Save size={17} />
+                  {savingProfile ? 'جاري الحفظ...' : 'حفظ التعديلات'}
+                </button>
+              </div>
+            </form>
+          </div>
+
+          <div className="card">
+            <h3 style={{ marginTop: 0, display: 'flex', alignItems: 'center', gap: 8 }}>
+              <KeyRound size={19} color="#c81e32" />
+              تغيير كلمة المرور الخاصة بي
+            </h3>
+            {passwordMsg && <div className="alert alert-success">{passwordMsg}</div>}
+            {passwordErr && <div className="alert alert-error">{passwordErr}</div>}
+            <form onSubmit={handleChangeOwnPassword}>
+              <div className="grid-2">
+                <div className="form-group">
+                  <label className="form-label">كلمة المرور الحالية</label>
+                  <input
+                    type="password"
+                    className="form-control"
+                    value={currentPassword}
+                    onChange={(e) => setCurrentPassword(e.target.value)}
+                    required
+                  />
+                </div>
+                <div className="form-group">
+                  <label className="form-label">كلمة المرور الجديدة</label>
+                  <input
+                    type="password"
+                    className="form-control"
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    minLength={4}
+                    required
+                  />
+                </div>
+              </div>
+              <button type="submit" className="btn btn-primary" disabled={savingPassword}>
+                <KeyRound size={16} />
+                {savingPassword ? 'جاري التغيير...' : 'تغيير كلمة المرور'}
               </button>
-            </div>
-          </form>
+            </form>
+          </div>
         </div>
       )}
     </div>

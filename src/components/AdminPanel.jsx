@@ -16,6 +16,8 @@ import {
   Share2,
   Megaphone,
   Send,
+  KeyRound,
+  Dices,
 } from 'lucide-react';
 import { apiRequest, formatAge, formatGender, formatTime, subscribeChatStream } from '../api';
 import SantaChatModerator from './SantaChatModerator';
@@ -52,6 +54,9 @@ export default function AdminPanel({ currentUser }) {
   const [editingGroupId, setEditingGroupId] = useState(null);
   const [deletePreview, setDeletePreview] = useState(null);
   const [deleteLoading, setDeleteLoading] = useState(false);
+  const [resetPwTarget, setResetPwTarget] = useState(null);
+  const [resetPwValue, setResetPwValue] = useState('');
+  const [resetPwSaving, setResetPwSaving] = useState(false);
 
   // Swap selection per group: { [groupId]: [userIdA, userIdB] }
   const [swapSelection, setSwapSelection] = useState({});
@@ -147,6 +152,37 @@ export default function AdminPanel({ currentUser }) {
       setError(err.message);
     } finally {
       setDeleteLoading(false);
+    }
+  };
+
+  const openResetPassword = (user) => {
+    setError('');
+    setResetPwTarget(user);
+    setResetPwValue('');
+  };
+
+  const generateRandomPin = () => {
+    const pin = String(Math.floor(100000 + Math.random() * 900000));
+    setResetPwValue(pin);
+  };
+
+  const handleResetPasswordSubmit = async (e) => {
+    e.preventDefault();
+    if (!resetPwTarget) return;
+    setError('');
+    setResetPwSaving(true);
+    try {
+      const res = await apiRequest(`/admin/users/${resetPwTarget.id}/password`, {
+        method: 'POST',
+        body: { new_password: resetPwValue },
+      });
+      setResetPwTarget(null);
+      setResetPwValue('');
+      showSuccess(res.message);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setResetPwSaving(false);
     }
   };
 
@@ -538,6 +574,17 @@ export default function AdminPanel({ currentUser }) {
                               <option value="chat_mod">مسؤول شات (Santa Claus)</option>
                               <option value="admin">أدمن كامل</option>
                             </select>
+                          )}
+                          {(!u.is_super_admin || currentUser.is_super_admin) && (
+                            <button
+                              type="button"
+                              className="btn btn-outline btn-sm"
+                              onClick={() => openResetPassword(u)}
+                              title="تغيير كلمة المرور"
+                            >
+                              <KeyRound size={14} />
+                              الباسورد
+                            </button>
                           )}
                           {u.id !== currentUser.id && !u.is_super_admin && (
                             <button
@@ -997,6 +1044,65 @@ export default function AdminPanel({ currentUser }) {
                 {deleteLoading ? 'جاري الحذف...' : 'تأكيد الحذف النهائي'}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Admin Reset Password Modal */}
+      {resetPwTarget && (
+        <div className="modal-backdrop" onClick={() => !resetPwSaving && setResetPwTarget(null)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <h3 style={{ marginTop: 0, display: 'flex', alignItems: 'center', gap: 8 }}>
+              <KeyRound size={20} color="#c81e32" />
+              تغيير كلمة المرور
+            </h3>
+            <p style={{ margin: '0 0 14px', fontSize: '0.92rem', color: 'var(--text-muted)' }}>
+              تعيين كلمة مرور جديدة للمستخدم <strong>{resetPwTarget.name}</strong> ({resetPwTarget.phone}) حتى يتمكن من تسجيل الدخول.
+            </p>
+            <form onSubmit={handleResetPasswordSubmit}>
+              <div className="form-group">
+                <label className="form-label">كلمة المرور الجديدة (4 أحرف أو أرقام على الأقل)</label>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <input
+                    type="text"
+                    className="form-control"
+                    placeholder="اكتب الباسورد الجديد أو اضغط توليد عشوائي"
+                    value={resetPwValue}
+                    onChange={(e) => setResetPwValue(e.target.value)}
+                    minLength={4}
+                    required
+                    autoFocus
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-outline btn-sm"
+                    onClick={generateRandomPin}
+                    title="توليد باسورد عشوائي"
+                  >
+                    <Dices size={16} />
+                    عشوائي
+                  </button>
+                </div>
+              </div>
+              <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end' }}>
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  disabled={resetPwSaving}
+                  onClick={() => setResetPwTarget(null)}
+                >
+                  إلغاء
+                </button>
+                <button
+                  type="submit"
+                  className="btn btn-primary"
+                  disabled={resetPwSaving || resetPwValue.length < 4}
+                >
+                  <KeyRound size={16} />
+                  {resetPwSaving ? 'جاري الحفظ...' : 'حفظ الباسورد الجديد'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

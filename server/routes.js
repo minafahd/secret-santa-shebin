@@ -630,6 +630,32 @@ router.post('/admin/users/:id/role', requireAuth, requireAdmin, (req, res) => {
   res.json({ user: formatUser(updated) });
 });
 
+router.post('/admin/users/:id/password', requireAuth, requireAdmin, (req, res) => {
+  const targetId = Number(req.params.id);
+  const { new_password } = req.body || {};
+  const cleanPassword = String(new_password || '');
+
+  if (cleanPassword.length < 4) {
+    return res.status(400).json({ error: 'كلمة المرور الجديدة يجب أن تكون 4 أحرف أو أرقام على الأقل' });
+  }
+
+  const user = db.prepare('SELECT * FROM users WHERE id = ?').get(targetId);
+  if (!user) return res.status(404).json({ error: 'المستخدم غير موجود' });
+  if (user.is_super_admin && !req.user.is_super_admin) {
+    return res.status(403).json({ error: 'لا يمكن تغيير كلمة مرور الأدمن الرئيسي' });
+  }
+
+  db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(
+    hashPassword(cleanPassword),
+    targetId
+  );
+  if (targetId !== req.user.id) {
+    db.prepare('DELETE FROM sessions WHERE user_id = ?').run(targetId);
+  }
+
+  res.json({ ok: true, message: `تم تغيير كلمة المرور للمستخدم ${user.name} بنجاح` });
+});
+
 function getUserDeletePreview(targetId) {
   const user = db.prepare('SELECT * FROM users WHERE id = ?').get(targetId);
   if (!user) return null;
