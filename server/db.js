@@ -105,6 +105,15 @@ db.exec(`
     read_at TEXT NOT NULL DEFAULT (datetime('now')),
     PRIMARY KEY (announcement_id, user_id)
   );
+
+  CREATE TABLE IF NOT EXISTS pre_approval_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    sender_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    sender_role TEXT NOT NULL CHECK(sender_role IN ('admin', 'user')),
+    body TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
 `);
 
 // Migrate existing users table if CHECK constraint predates 'chat_mod'

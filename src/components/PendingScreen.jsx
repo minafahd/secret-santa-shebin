@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
-import { Clock, RefreshCw, XCircle, Save } from 'lucide-react';
-import { apiRequest } from '../api';
+import React, { useEffect, useRef, useState } from 'react';
+import { Clock, RefreshCw, XCircle, Save, MessageCircle, Send } from 'lucide-react';
+import { apiRequest, formatTime, subscribeAppEvents } from '../api';
 import WishlistEditor from './WishlistEditor';
 
 export default function PendingScreen({ user, onRefreshUser }) {
@@ -8,6 +8,39 @@ export default function PendingScreen({ user, onRefreshUser }) {
   const [saving, setSaving] = useState(false);
   const [checking, setChecking] = useState(false);
   const [notice, setNotice] = useState('');
+
+  // Pre-approval direct messages with admin
+  const [adminMessages, setAdminMessages] = useState([]);
+  const [replyText, setReplyText] = useState('');
+  const [sendingReply, setSendingReply] = useState(false);
+  const [chatErr, setChatErr] = useState('');
+  const msgBottomRef = useRef(null);
+
+  const loadMessages = async () => {
+    try {
+      const data = await apiRequest('/my/admin-messages');
+      setAdminMessages(data.messages || []);
+    } catch {
+      // ignore
+    }
+  };
+
+  useEffect(() => {
+    loadMessages();
+    const unsub = subscribeAppEvents({
+      onPreApprovalMessage: () => loadMessages(),
+      onUserApproved: () => {
+        apiRequest('/auth/me')
+          .then((data) => onRefreshUser(data.user))
+          .catch(() => {});
+      },
+    });
+    return unsub;
+  }, []);
+
+  useEffect(() => {
+    msgBottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [adminMessages.length]);
 
   const handleCheck = async () => {
     setChecking(true);
@@ -42,14 +75,105 @@ export default function PendingScreen({ user, onRefreshUser }) {
     }
   };
 
+  const handleSendReply = async (e) => {
+    e.preventDefault();
+    const clean = replyText.trim();
+    if (!clean) return;
+    setSendingReply(true);
+    setChatErr('');
+    try {
+      await apiRequest('/my/admin-messages', {
+        method: 'POST',
+        body: { body: clean },
+      });
+      setReplyText('');
+      await loadMessages();
+    } catch (err) {
+      setChatErr(err.message);
+    } finally {
+      setSendingReply(false);
+    }
+  };
+
+  const messagesSection = (
+    <div
+      className="card"
+      style={{
+        marginBottom: 20,
+        borderColor: adminMessages.length > 0 ? '#e5a93c' : 'var(--border)',
+        background: adminMessages.length > 0 ? '#fffdf6' : 'var(--card-bg)',
+      }}
+    >
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
+        <h3 style={{ margin: 0, display: 'flex', alignItems: 'center', gap: 8 }}>
+          <MessageCircle size={20} color="#c81e32" />
+          رسائل من إدارة Secret Santa
+        </h3>
+        {adminMessages.length > 0 && (
+          <span className="badge badge-santa">{adminMessages.length} رسالة</span>
+        )}
+      </div>
+
+      <div
+        style={{
+          maxHeight: 260,
+          overflowY: 'auto',
+          padding: 12,
+          borderRadius: 12,
+          background: '#fbf9f4',
+          border: '1px solid var(--border)',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 10,
+          marginBottom: 10,
+        }}
+      >
+        {adminMessages.length === 0 ? (
+          <div style={{ textAlign: 'center', color: 'var(--text-muted)', fontSize: '0.88rem', padding: '12px 0' }}>
+            لا توجد رسائل من الأدمن حتى الآن — لو حابب تبعت استفسار لإدارة اللعبة اكتب رسالتك هنا 👇
+          </div>
+        ) : (
+          adminMessages.map((m) => (
+            <div key={m.id} className={`msg-row ${m.is_mine ? 'mine' : 'other'}`}>
+              <div className="msg-sender">
+                {m.display_sender_name} • {formatTime(m.created_at)}
+              </div>
+              <div className="msg-bubble">{m.body}</div>
+            </div>
+          ))
+        )}
+        <div ref={msgBottomRef} />
+      </div>
+
+      {chatErr && <div className="alert alert-error">{chatErr}</div>}
+
+      <form onSubmit={handleSendReply} style={{ display: 'flex', gap: 8 }}>
+        <input
+          type="text"
+          className="form-control"
+          placeholder="اكتب رد أو استفسار لإدارة اللعبة..."
+          value={replyText}
+          onChange={(e) => setReplyText(e.target.value)}
+        />
+        <button type="submit" className="btn btn-primary" disabled={sendingReply || !replyText.trim()}>
+          <Send size={16} />
+          إرسال
+        </button>
+      </form>
+    </div>
+  );
+
   if (user.status === 'rejected') {
     return (
-      <div className="card" style={{ maxWidth: 600, margin: '20px auto', textAlign: 'center' }}>
-        <XCircle size={54} color="#c81e32" style={{ marginBottom: 10 }} />
-        <h2>تم رفض طلب الانضمام</h2>
-        <p style={{ color: 'var(--text-muted)' }}>
-          للأسف لم يتم قبول طلبك للمشاركة في لعبة Secret Santa شباب شبين الكوم حالياً. تقدر تتواصل مع أحد الأدمن لو في أي استفسار.
-        </p>
+      <div style={{ maxWidth: 680, margin: '20px auto' }}>
+        <div className="card" style={{ textAlign: 'center', marginBottom: 20 }}>
+          <XCircle size={54} color="#c81e32" style={{ marginBottom: 10 }} />
+          <h2>تم رفض طلب الانضمام</h2>
+          <p style={{ color: 'var(--text-muted)' }}>
+            للأسف لم يتم قبول طلبك للمشاركة في لعبة Secret Santa شباب شبين الكوم حالياً. تقدر تتواصل مع أحد الأدمن من هنا لو في أي استفسار.
+          </p>
+        </div>
+        {messagesSection}
       </div>
     );
   }
@@ -71,6 +195,8 @@ export default function PendingScreen({ user, onRefreshUser }) {
           {checking ? 'جاري التحقق...' : 'تحديث حالة الموافقة'}
         </button>
       </div>
+
+      {messagesSection}
 
       <div className="card">
         <h3 style={{ marginTop: 0 }}>تقدر تعدل قائمة أمنياتك أثناء الانتظار 🎁</h3>

@@ -18,8 +18,9 @@ import {
   Send,
   KeyRound,
   Dices,
+  MessageCircle,
 } from 'lucide-react';
-import { apiRequest, formatAge, formatGender, formatTime, subscribeChatStream } from '../api';
+import { apiRequest, formatAge, formatGender, formatTime, subscribeAppEvents } from '../api';
 import SantaChatModerator from './SantaChatModerator';
 
 export default function AdminPanel({ currentUser }) {
@@ -57,6 +58,10 @@ export default function AdminPanel({ currentUser }) {
   const [resetPwTarget, setResetPwTarget] = useState(null);
   const [resetPwValue, setResetPwValue] = useState('');
   const [resetPwSaving, setResetPwSaving] = useState(false);
+  const [dmTargetUser, setDmTargetUser] = useState(null);
+  const [dmMessages, setDmMessages] = useState([]);
+  const [dmText, setDmText] = useState('');
+  const [dmSending, setDmSending] = useState(false);
 
   // Swap selection per group: { [groupId]: [userIdA, userIdB] }
   const [swapSelection, setSwapSelection] = useState({});
@@ -86,13 +91,25 @@ export default function AdminPanel({ currentUser }) {
   }, []);
 
   useEffect(() => {
-    const unsub = subscribeChatStream(() => {
-      apiRequest('/admin/chats')
-        .then((cRes) => setChatThreadCount((cRes.threads || []).length))
-        .catch(() => {});
+    const unsub = subscribeAppEvents({
+      onMessage: () => {
+        apiRequest('/admin/chats')
+          .then((cRes) => setChatThreadCount((cRes.threads || []).length))
+          .catch(() => {});
+      },
+      onPreApprovalMessage: (ev) => {
+        apiRequest('/admin/users')
+          .then((uRes) => setUsers(uRes.users || []))
+          .catch(() => {});
+        if (dmTargetUser && Number(ev.userId) === Number(dmTargetUser.id)) {
+          apiRequest(`/admin/users/${dmTargetUser.id}/messages`)
+            .then((mRes) => setDmMessages(mRes.messages || []))
+            .catch(() => {});
+        }
+      },
     });
     return unsub;
-  }, []);
+  }, [dmTargetUser?.id]);
 
   const showSuccess = (msg) => {
     setError('');
@@ -152,6 +169,41 @@ export default function AdminPanel({ currentUser }) {
       setError(err.message);
     } finally {
       setDeleteLoading(false);
+    }
+  };
+
+  const openPreApprovalChat = async (user) => {
+    setError('');
+    setDmTargetUser(user);
+    setDmText('');
+    try {
+      const res = await apiRequest(`/admin/users/${user.id}/messages`);
+      setDmMessages(res.messages || []);
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const handleSendPreApprovalMessage = async (e) => {
+    e.preventDefault();
+    if (!dmTargetUser) return;
+    const clean = dmText.trim();
+    if (!clean) return;
+    setError('');
+    setDmSending(true);
+    try {
+      await apiRequest(`/admin/users/${dmTargetUser.id}/messages`, {
+        method: 'POST',
+        body: { body: clean },
+      });
+      setDmText('');
+      const res = await apiRequest(`/admin/users/${dmTargetUser.id}/messages`);
+      setDmMessages(res.messages || []);
+      await loadAll();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setDmSending(false);
     }
   };
 
@@ -467,7 +519,7 @@ export default function AdminPanel({ currentUser }) {
                       {u.wishlist.notes && <div style={{ color: 'var(--text-muted)', marginTop: 4 }}>📝 {u.wishlist.notes}</div>}
                     </div>
 
-                    <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
+                    <div style={{ display: 'flex', gap: 8, marginTop: 12, flexWrap: 'wrap' }}>
                       <button
                         type="button"
                         className="btn btn-emerald btn-sm"
@@ -476,6 +528,15 @@ export default function AdminPanel({ currentUser }) {
                       >
                         <UserCheck size={15} />
                         موافقة
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-gold btn-sm"
+                        style={{ flex: 1 }}
+                        onClick={() => openPreApprovalChat(u)}
+                      >
+                        <MessageCircle size={15} />
+                        مراسلة{u.pre_message_count > 0 ? ` (${u.pre_message_count})` : ''}
                       </button>
                       <button
                         type="button"
@@ -574,6 +635,17 @@ export default function AdminPanel({ currentUser }) {
                               <option value="chat_mod">مسؤول شات (Santa Claus)</option>
                               <option value="admin">أدمن كامل</option>
                             </select>
+                          )}
+                          {u.id !== currentUser.id && (
+                            <button
+                              type="button"
+                              className="btn btn-outline btn-sm"
+                              onClick={() => openPreApprovalChat(u)}
+                              title="مراسلة قبل/بعد الموافقة"
+                            >
+                              <MessageCircle size={14} />
+                              رسالة{u.pre_message_count > 0 ? ` (${u.pre_message_count})` : ''}
+                            </button>
                           )}
                           {(!u.is_super_admin || currentUser.is_super_admin) && (
                             <button
@@ -1103,6 +1175,103 @@ export default function AdminPanel({ currentUser }) {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Admin Direct Message / Pre-Approval Chat Modal */}
+      {dmTargetUser && (
+        <div className="modal-backdrop" onClick={() => !dmSending && setDmTargetUser(null)}>
+          <div className="modal-card" style={{ maxWidth: 560 }} onClick={(e) => e.stopPropagation()}>
+            <h3 style={{ marginTop: 0, display: 'flex', alignItems: 'center', gap: 8 }}>
+              <MessageCircle size={20} color="#c81e32" />
+              مراسلة {dmTargetUser.name}
+            </h3>
+            <p style={{ margin: '0 0 10px', fontSize: '0.86rem', color: 'var(--text-muted)' }}>
+              📱 {dmTargetUser.phone} • الحالة:{' '}
+              <strong>
+                {dmTargetUser.status === 'pending'
+                  ? 'في انتظار الموافقة ⏳'
+                  : dmTargetUser.status === 'approved'
+                  ? 'معتمد ✅'
+                  : 'مرفوض ❌'}
+              </strong>{' '}
+              — رسالتك هتوصله فوراً في شاشة الانتظار وإشعار الموبايل باسم إدارة Secret Santa.
+            </p>
+
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 10 }}>
+              {[
+                'أهلاً بك! من فضلك اكتب اسمك بالكامل عشان نقدر نوافق على حسابك 🎄',
+                'ممكن تضيف أفكار أكتر في قائمة أمنياتك عشان تساعد السيكرت سانتا يختارلك هدية حلوة؟ 🎁',
+                'تم استلام طلبك وجاري مراجعته من إدارة شباب شبين الكوم ⏳',
+              ].map((tpl, idx) => (
+                <button
+                  key={idx}
+                  type="button"
+                  className="chip"
+                  style={{ fontSize: '0.75rem', padding: '4px 10px' }}
+                  onClick={() => setDmText(tpl)}
+                >
+                  قالب سريع {idx + 1}
+                </button>
+              ))}
+            </div>
+
+            <div
+              style={{
+                maxHeight: 260,
+                overflowY: 'auto',
+                padding: 12,
+                borderRadius: 12,
+                background: '#fbf9f4',
+                border: '1px solid var(--border)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 10,
+                marginBottom: 12,
+              }}
+            >
+              {dmMessages.length === 0 ? (
+                <div style={{ textAlign: 'center', color: 'var(--text-muted)', fontSize: '0.86rem', padding: '16px 0' }}>
+                  لا توجد رسائل بعد مع {dmTargetUser.name}. اكتب أول رسالة بالأسفل!
+                </div>
+              ) : (
+                dmMessages.map((m) => (
+                  <div key={m.id} className={`msg-row ${m.is_mine ? 'mine' : 'other'}`}>
+                    <div className="msg-sender">
+                      {m.display_sender_name} • {formatTime(m.created_at)}
+                    </div>
+                    <div className="msg-bubble">{m.body}</div>
+                  </div>
+                ))
+              )}
+            </div>
+
+            <form onSubmit={handleSendPreApprovalMessage} style={{ display: 'flex', gap: 8, marginBottom: 10 }}>
+              <input
+                type="text"
+                className="form-control"
+                placeholder={`اكتب رسالة لـ ${dmTargetUser.name}...`}
+                value={dmText}
+                onChange={(e) => setDmText(e.target.value)}
+                autoFocus
+              />
+              <button type="submit" className="btn btn-primary" disabled={dmSending || !dmText.trim()}>
+                <Send size={16} />
+                {dmSending ? 'جاري الإرسال...' : 'إرسال'}
+              </button>
+            </form>
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+              <button
+                type="button"
+                className="btn btn-outline btn-sm"
+                disabled={dmSending}
+                onClick={() => setDmTargetUser(null)}
+              >
+                إغلاق
+              </button>
+            </div>
           </div>
         </div>
       )}

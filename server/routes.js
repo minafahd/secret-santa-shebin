@@ -330,7 +330,7 @@ router.get('/my/matches', requireAuth, requireApproved, (req, res) => {
 router.get('/chat/stream', (req, res) => {
   const token = getTokenFromRequest(req);
   const user = getUserByToken(token);
-  if (!user || user.status !== 'approved') {
+  if (!user) {
     return res.status(401).end();
   }
 
@@ -559,16 +559,171 @@ router.post('/chat/threads/:assignmentId/messages', requireAuth, requireApproved
 });
 
 // ---------------------------------------------------------------------------
+// Pre-Approval Direct Messages (Admin <-> Registered / Pending User)
+// ---------------------------------------------------------------------------
+function formatPreApprovalMessages(rows, viewerType, targetUserName) {
+  return rows.map((m) => {
+    const isAdminMsg = m.sender_role === 'admin';
+    return {
+      id: m.id,
+      user_id: m.user_id,
+      sender_role: m.sender_role,
+      display_sender_name: isAdminMsg
+        ? viewerType === 'admin'
+          ? `${m.sender_name || 'أدمن'} (إدارة)`
+          : 'إدارة Secret Santa 🎅'
+        : viewerType === 'user'
+        ? 'أنت'
+        : targetUserName,
+      is_mine: viewerType === 'admin' ? isAdminMsg : !isAdminMsg,
+      body: m.body,
+      created_at: m.created_at,
+    };
+  });
+}
+
+function broadcastPreApprovalMessage(targetUserId) {
+  const admins = db
+    .prepare("SELECT id FROM users WHERE role = 'admin' AND status = 'approved'")
+    .all();
+  const targets = new Set([Number(targetUserId), ...admins.map((a) => a.id)]);
+  broadcastEventToUsers(targets, 'pre_approval_message', { userId: Number(targetUserId) });
+}
+
+router.get('/my/admin-messages', requireAuth, (req, res) => {
+  const rows = db
+    .prepare(
+      `SELECT pm.*, su.name AS sender_name
+       FROM pre_approval_messages pm
+       JOIN users su ON su.id = pm.sender_user_id
+       WHERE pm.user_id = ?
+       ORDER BY pm.id ASC`
+    )
+    .all(req.user.id);
+  res.json({ messages: formatPreApprovalMessages(rows, 'user', req.user.name) });
+});
+
+router.post('/my/admin-messages', requireAuth, (req, res) => {
+  const cleanBody = String(req.body?.body || '').trim();
+  if (!cleanBody) {
+    return res.status(400).json({ error: 'الرسالة لا يمكن أن تكون فارغة' });
+  }
+  if (cleanBody.length > 2000) {
+    return res.status(400).json({ error: 'الرسالة طويلة جداً (الحد الأقصى 2000 حرف)' });
+  }
+
+  const ins = db
+    .prepare(
+      "INSERT INTO pre_approval_messages (user_id, sender_user_id, sender_role, body) VALUES (?, ?, 'user', ?)"
+    )
+    .run(req.user.id, req.user.id, cleanBody);
+
+  const inserted = db
+    .prepare(
+      `SELECT pm.*, su.name AS sender_name
+       FROM pre_approval_messages pm
+       JOIN users su ON su.id = pm.sender_user_id
+       WHERE pm.id = ?`
+    )
+    .get(ins.lastInsertRowid);
+
+  broadcastPreApprovalMessage(req.user.id);
+
+  const adminIds = db
+    .prepare("SELECT id FROM users WHERE role = 'admin' AND status = 'approved'")
+    .all()
+    .map((r) => r.id);
+  const preview = cleanBody.length > 90 ? `${cleanBody.slice(0, 90)}...` : cleanBody;
+  sendPushToUsers(adminIds, {
+    title: `💬 رسالة من ${req.user.name}`,
+    body: preview,
+    url: '/',
+  }).catch(() => {});
+
+  const [formatted] = formatPreApprovalMessages([inserted], 'user', req.user.name);
+  res.status(201).json({ message: formatted });
+});
+
+// ---------------------------------------------------------------------------
 // Admin APIs
 // ---------------------------------------------------------------------------
 router.get('/admin/users', requireAuth, requireAdmin, (req, res) => {
   const rows = db
     .prepare(
-      `SELECT * FROM users
-       ORDER BY CASE status WHEN 'pending' THEN 0 WHEN 'approved' THEN 1 ELSE 2 END, id DESC`
+      `SELECT u.*,
+              (SELECT COUNT(*) FROM pre_approval_messages pm WHERE pm.user_id = u.id) AS pre_message_count
+       FROM users u
+       ORDER BY CASE u.status WHEN 'pending' THEN 0 WHEN 'approved' THEN 1 ELSE 2 END, u.id DESC`
     )
     .all();
-  res.json({ users: rows.map(formatUser) });
+  res.json({
+    users: rows.map((r) => ({
+      ...formatUser(r),
+      pre_message_count: Number(r.pre_message_count || 0),
+    })),
+  });
+});
+
+router.get('/admin/users/:id/messages', requireAuth, requireAdmin, (req, res) => {
+  const targetId = Number(req.params.id);
+  const targetUser = db.prepare('SELECT * FROM users WHERE id = ?').get(targetId);
+  if (!targetUser) return res.status(404).json({ error: 'المستخدم غير موجود' });
+
+  const rows = db
+    .prepare(
+      `SELECT pm.*, su.name AS sender_name
+       FROM pre_approval_messages pm
+       JOIN users su ON su.id = pm.sender_user_id
+       WHERE pm.user_id = ?
+       ORDER BY pm.id ASC`
+    )
+    .all(targetId);
+
+  res.json({
+    user: formatUser(targetUser),
+    messages: formatPreApprovalMessages(rows, 'admin', targetUser.name),
+  });
+});
+
+router.post('/admin/users/:id/messages', requireAuth, requireAdmin, (req, res) => {
+  const targetId = Number(req.params.id);
+  const targetUser = db.prepare('SELECT * FROM users WHERE id = ?').get(targetId);
+  if (!targetUser) return res.status(404).json({ error: 'المستخدم غير موجود' });
+
+  const cleanBody = String(req.body?.body || '').trim();
+  if (!cleanBody) {
+    return res.status(400).json({ error: 'الرسالة لا يمكن أن تكون فارغة' });
+  }
+  if (cleanBody.length > 2000) {
+    return res.status(400).json({ error: 'الرسالة طويلة جداً (الحد الأقصى 2000 حرف)' });
+  }
+
+  const ins = db
+    .prepare(
+      "INSERT INTO pre_approval_messages (user_id, sender_user_id, sender_role, body) VALUES (?, ?, 'admin', ?)"
+    )
+    .run(targetId, req.user.id, cleanBody);
+
+  const inserted = db
+    .prepare(
+      `SELECT pm.*, su.name AS sender_name
+       FROM pre_approval_messages pm
+       JOIN users su ON su.id = pm.sender_user_id
+       WHERE pm.id = ?`
+    )
+    .get(ins.lastInsertRowid);
+
+  broadcastPreApprovalMessage(targetId);
+
+  const preview = cleanBody.length > 90 ? `${cleanBody.slice(0, 90)}...` : cleanBody;
+  sendPushToUsers([targetId], {
+    title: '📩 رسالة من إدارة Secret Santa',
+    body: preview,
+    url: '/',
+  }).catch(() => {});
+
+  const [formatted] = formatPreApprovalMessages([inserted], 'admin', targetUser.name);
+  res.status(201).json({ message: formatted });
 });
 
 router.post('/admin/users/:id/approve', requireAuth, requireAdmin, (req, res) => {
@@ -578,6 +733,8 @@ router.post('/admin/users/:id/approve', requireAuth, requireAdmin, (req, res) =>
 
   db.prepare("UPDATE users SET status = 'approved' WHERE id = ?").run(targetId);
   const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(targetId);
+
+  broadcastEventToUsers([targetId], 'user_approved', { userId: targetId });
 
   sendPushToUsers([targetId], {
     title: '✅ تمت الموافقة على حسابك!',

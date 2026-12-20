@@ -35,7 +35,7 @@ export async function apiRequest(path, options = {}) {
   return data;
 }
 
-export function subscribeAppEvents({ onMessage, onAnnouncement }) {
+export function subscribeAppEvents({ onMessage, onAnnouncement, onPreApprovalMessage, onUserApproved }) {
   const token = getToken();
   if (!token) return () => {};
   const source = new EventSource(`/api/chat/stream?token=${encodeURIComponent(token)}`);
@@ -52,6 +52,24 @@ export function subscribeAppEvents({ onMessage, onAnnouncement }) {
     source.addEventListener('announcement', (ev) => {
       try {
         onAnnouncement(JSON.parse(ev.data));
+      } catch {
+        // ignore
+      }
+    });
+  }
+  if (onPreApprovalMessage) {
+    source.addEventListener('pre_approval_message', (ev) => {
+      try {
+        onPreApprovalMessage(JSON.parse(ev.data));
+      } catch {
+        // ignore
+      }
+    });
+  }
+  if (onUserApproved) {
+    source.addEventListener('user_approved', (ev) => {
+      try {
+        onUserApproved(JSON.parse(ev.data));
       } catch {
         // ignore
       }
