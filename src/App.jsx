@@ -16,11 +16,28 @@ import AdminPanel from './components/AdminPanel';
 import SantaChatModerator from './components/SantaChatModerator';
 import InstallAndPushBanner from './components/InstallAndPushBanner';
 
+function parseNavIntentFromUrl(urlStr) {
+  try {
+    const u = new URL(urlStr, window.location.origin);
+    const open = u.searchParams.get('open');
+    if (!open) return null;
+    return {
+      seq: Date.now() + Math.random(),
+      open,
+      threadId: u.searchParams.get('thread') ? Number(u.searchParams.get('thread')) : null,
+      userId: u.searchParams.get('userId') ? Number(u.searchParams.get('userId')) : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export default function App() {
   const [user, setUser] = useState(null);
   const [appInfo, setAppInfo] = useState(null);
   const [booting, setBooting] = useState(true);
   const [view, setView] = useState('participant'); // 'participant' | 'admin'
+  const [navIntent, setNavIntent] = useState(() => parseNavIntentFromUrl(window.location.href));
   const [deferredPrompt, setDeferredPrompt] = useState(null);
   const [showMobileGuide, setShowMobileGuide] = useState(
     () => localStorage.getItem('ss_hide_mobile_guide') !== '1'
@@ -46,6 +63,33 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (!('serviceWorker' in navigator)) return;
+    const onSwMessage = (event) => {
+      if (event.data?.type === 'OPEN_NOTIFICATION' && event.data.url) {
+        const parsed = parseNavIntentFromUrl(event.data.url);
+        if (parsed) setNavIntent(parsed);
+      }
+    };
+    navigator.serviceWorker.addEventListener('message', onSwMessage);
+    return () => navigator.serviceWorker.removeEventListener('message', onSwMessage);
+  }, []);
+
+  useEffect(() => {
+    if (!user || !navIntent) return;
+    if (navIntent.open === 'chat' || navIntent.open === 'matches') {
+      setView('participant');
+    } else if (navIntent.open === 'admin_dm' && user.role === 'admin') {
+      setView('admin');
+    } else if (navIntent.open === 'santa_chat') {
+      if (user.role === 'admin') setView('admin');
+      else if (user.role === 'chat_mod') setView('santa_chat');
+    }
+    if (window.location.search.includes('open=')) {
+      window.history.replaceState({}, '', '/');
+    }
+  }, [user?.id, navIntent?.seq]);
+
+  useEffect(() => {
     const init = async () => {
       try {
         const info = await apiRequest('/info');
@@ -58,10 +102,12 @@ export default function App() {
         try {
           const me = await apiRequest('/auth/me');
           setUser(me.user);
-          if (me.user.role === 'admin') {
-            setView('admin');
-          } else if (me.user.role === 'chat_mod') {
-            setView('santa_chat');
+          if (!navIntent) {
+            if (me.user.role === 'admin') {
+              setView('admin');
+            } else if (me.user.role === 'chat_mod') {
+              setView('santa_chat');
+            }
           }
         } catch {
           setToken('');
@@ -316,13 +362,13 @@ export default function App() {
               onSuccess={handleAuthSuccess}
             />
           ) : user.status !== 'approved' ? (
-            <PendingScreen user={user} onRefreshUser={setUser} />
+            <PendingScreen user={user} onRefreshUser={setUser} navIntent={navIntent} />
           ) : user.role === 'admin' && view === 'admin' ? (
-            <AdminPanel currentUser={user} />
+            <AdminPanel currentUser={user} navIntent={navIntent} />
           ) : user.role === 'chat_mod' && view === 'santa_chat' ? (
-            <SantaChatModerator />
+            <SantaChatModerator navIntent={navIntent} />
           ) : (
-            <ParticipantView user={user} onRefreshUser={setUser} />
+            <ParticipantView user={user} onRefreshUser={setUser} navIntent={navIntent} />
           )}
         </main>
       </div>

@@ -23,7 +23,7 @@ import {
 import { apiRequest, formatAge, formatGender, formatTime, subscribeAppEvents } from '../api';
 import SantaChatModerator from './SantaChatModerator';
 
-export default function AdminPanel({ currentUser }) {
+export default function AdminPanel({ currentUser, navIntent }) {
   const [subtab, setSubtab] = useState('users'); // 'users' | 'groups' | 'chats'
   const [users, setUsers] = useState([]);
   const [groups, setGroups] = useState([]);
@@ -91,6 +91,24 @@ export default function AdminPanel({ currentUser }) {
   useEffect(() => {
     loadAll();
   }, []);
+
+  useEffect(() => {
+    if (!navIntent) return;
+    if (navIntent.open === 'admin_dm' && navIntent.userId) {
+      setSubtab('users');
+      apiRequest(`/admin/users/${navIntent.userId}/messages`)
+        .then((res) => {
+          if (res.user) {
+            setDmTargetUser(res.user);
+            setDmMessages(res.messages || []);
+            setDmText('');
+          }
+        })
+        .catch(() => {});
+    } else if (navIntent.open === 'santa_chat') {
+      setSubtab('chats');
+    }
+  }, [navIntent?.seq]);
 
   useEffect(() => {
     const unsub = subscribeAppEvents({
@@ -965,7 +983,7 @@ export default function AdminPanel({ currentUser }) {
       )}
 
       {/* TAB 3: SANTA CLAUS CHAT MODERATOR */}
-      {subtab === 'chats' && <SantaChatModerator />}
+      {subtab === 'chats' && <SantaChatModerator navIntent={navIntent} />}
 
       {/* TAB 4: BROADCAST / GROUP NOTIFICATIONS */}
       {subtab === 'broadcast' && (

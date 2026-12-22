@@ -534,24 +534,25 @@ router.post('/chat/threads/:assignmentId/messages', requireAuth, requireApproved
 
   // Send Web Push notification while strictly preserving Secret Santa anonymity
   const preview = cleanBody.length > 90 ? `${cleanBody.slice(0, 90)}...` : cleanBody;
+  const chatUrl = `/?open=chat&thread=${assignmentId}`;
   if (senderRole === 'giver') {
     sendPushToUsers([assignment.receiver_id], {
       title: '🎁 رسالة جديدة من Secret Santa',
       body: preview,
-      url: '/',
+      url: chatUrl,
     }).catch(() => {});
   } else if (senderRole === 'receiver') {
     sendPushToUsers([assignment.giver_id], {
       title: `💬 رسالة جديدة من ${assignment.receiver_name}`,
       body: preview,
-      url: '/',
+      url: chatUrl,
     }).catch(() => {});
   } else if (senderRole === 'santa_claus') {
     const recipients = [assignment.giver_id, assignment.receiver_id].filter((id) => id !== req.user.id);
     sendPushToUsers(recipients, {
       title: '🎅 رسالة من Santa Claus',
       body: preview,
-      url: '/',
+      url: chatUrl,
     }).catch(() => {});
   }
 
@@ -637,7 +638,7 @@ router.post('/my/admin-messages', requireAuth, (req, res) => {
   sendPushToUsers(adminIds, {
     title: `💬 رسالة من ${req.user.name}`,
     body: preview,
-    url: '/',
+    url: `/?open=admin_dm&userId=${req.user.id}`,
   }).catch(() => {});
 
   const [formatted] = formatPreApprovalMessages([inserted], 'user', req.user.name);
@@ -719,7 +720,7 @@ router.post('/admin/users/:id/messages', requireAuth, requireAdmin, (req, res) =
   sendPushToUsers([targetId], {
     title: '📩 رسالة من إدارة Secret Santa',
     body: preview,
-    url: '/',
+    url: '/?open=pending_chat',
   }).catch(() => {});
 
   const [formatted] = formatPreApprovalMessages([inserted], 'admin', targetUser.name);
@@ -739,7 +740,7 @@ router.post('/admin/users/:id/approve', requireAuth, requireAdmin, (req, res) =>
   sendPushToUsers([targetId], {
     title: '✅ تمت الموافقة على حسابك!',
     body: 'أهلاً بك في Secret Santa — شباب شبين الكوم 🎄 افتح التطبيق لمتابعة مجموعتك.',
-    url: '/',
+    url: '/?open=matches',
   }).catch(() => {});
 
   res.json({ user: formatUser(updated) });
@@ -1192,7 +1193,7 @@ router.post('/admin/groups/:id/publish', requireAuth, requireAdmin, (req, res) =
   sendPushToUsers(memberIds, {
     title: `🎄 تم نشر سيركل ${group.name}!`,
     body: 'ادخل الآن لتعرف الشخص الذي ستهديه وتبدأ الشات السري 🎁',
-    url: '/',
+    url: '/?open=matches',
   }).catch(() => {});
 
   res.json({ group: hydrateGroup(updated) });
@@ -1511,7 +1512,7 @@ router.post('/admin/announcements', requireAuth, requireAdmin, async (req, res) 
   const pushResult = await sendPushToUsers(pushUsers.length > 0 ? pushUsers : targetUsers, {
     title: cleanTitle,
     body: cleanBody,
-    url: '/',
+    url: '/?open=matches',
   });
 
   const created = db

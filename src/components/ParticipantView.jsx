@@ -5,7 +5,7 @@ import ChatRoom from './ChatRoom';
 import WishlistEditor from './WishlistEditor';
 import AnnouncementsBox from './AnnouncementsBox';
 
-export default function ParticipantView({ user, onRefreshUser }) {
+export default function ParticipantView({ user, onRefreshUser, navIntent }) {
   const [tab, setTab] = useState('matches'); // 'matches' | 'chat' | 'profile'
   const [matchesData, setMatchesData] = useState({ matches: [], draftGroups: [] });
   const [threads, setThreads] = useState([]);
@@ -33,8 +33,8 @@ export default function ParticipantView({ user, onRefreshUser }) {
       ]);
       setMatchesData(m);
       setThreads(t.threads);
-      if (!selectedThreadId && t.threads.length > 0) {
-        setSelectedThreadId(t.threads[0].assignmentId);
+      if (t.threads.length > 0) {
+        setSelectedThreadId((prev) => prev || (navIntent?.threadId ? navIntent.threadId : t.threads[0].assignmentId));
       }
     } finally {
       setLoading(false);
@@ -44,6 +44,20 @@ export default function ParticipantView({ user, onRefreshUser }) {
   useEffect(() => {
     loadData();
   }, []);
+
+  useEffect(() => {
+    if (!navIntent) return;
+    if (navIntent.open === 'chat') {
+      setTab('chat');
+      if (navIntent.threadId) {
+        setSelectedThreadId(navIntent.threadId);
+      }
+      refreshThreads();
+    } else if (navIntent.open === 'matches') {
+      setTab('matches');
+      loadData();
+    }
+  }, [navIntent?.seq]);
 
   const refreshThreads = () => {
     apiRequest('/chat/threads').then((t) => setThreads(t.threads)).catch(() => {});

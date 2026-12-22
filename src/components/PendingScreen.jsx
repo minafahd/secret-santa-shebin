@@ -3,7 +3,7 @@ import { Clock, RefreshCw, XCircle, Save, MessageCircle, Send } from 'lucide-rea
 import { apiRequest, formatTime, subscribeAppEvents } from '../api';
 import WishlistEditor from './WishlistEditor';
 
-export default function PendingScreen({ user, onRefreshUser }) {
+export default function PendingScreen({ user, onRefreshUser, navIntent }) {
   const [wishlist, setWishlist] = useState(user.wishlist || { items: [], notes: '' });
   const [saving, setSaving] = useState(false);
   const [checking, setChecking] = useState(false);
@@ -41,6 +41,14 @@ export default function PendingScreen({ user, onRefreshUser }) {
   useEffect(() => {
     msgBottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [adminMessages.length]);
+
+  useEffect(() => {
+    if (navIntent?.open === 'pending_chat') {
+      loadMessages().then(() => {
+        msgBottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+      });
+    }
+  }, [navIntent?.seq]);
 
   const handleCheck = async () => {
     setChecking(true);

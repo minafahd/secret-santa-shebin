@@ -3,7 +3,7 @@ import { EyeOff } from 'lucide-react';
 import { apiRequest, formatTime, subscribeChatStream } from '../api';
 import ChatRoom from './ChatRoom';
 
-export default function SantaChatModerator() {
+export default function SantaChatModerator({ navIntent }) {
   const [threads, setThreads] = useState([]);
   const [groups, setGroups] = useState([]);
   const [selectedThreadId, setSelectedThreadId] = useState(null);
@@ -17,8 +17,8 @@ export default function SantaChatModerator() {
       setThreads(res.threads || []);
       setGroups(res.groups || []);
       setError('');
-      if (!selectedThreadId && res.threads?.length > 0) {
-        setSelectedThreadId(res.threads[0].assignmentId);
+      if (res.threads?.length > 0) {
+        setSelectedThreadId((prev) => prev || (navIntent?.threadId ? navIntent.threadId : res.threads[0].assignmentId));
       }
     } catch (err) {
       setError(err.message);
@@ -28,6 +28,13 @@ export default function SantaChatModerator() {
   useEffect(() => {
     loadChats();
   }, [revealedIds.join(',')]);
+
+  useEffect(() => {
+    if (navIntent?.open === 'santa_chat' && navIntent.threadId) {
+      setSelectedThreadId(navIntent.threadId);
+      loadChats();
+    }
+  }, [navIntent?.seq]);
 
   useEffect(() => {
     const unsub = subscribeChatStream(() => {
