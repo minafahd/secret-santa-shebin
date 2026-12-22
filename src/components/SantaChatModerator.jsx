@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { EyeOff, Search, X } from 'lucide-react';
+import { EyeOff } from 'lucide-react';
 import { apiRequest, formatTime, normalizeArabicSearch, subscribeChatStream } from '../api';
 import ChatRoom from './ChatRoom';
+import SearchInput from './SearchInput';
 
 export default function SantaChatModerator({ navIntent }) {
   const [threads, setThreads] = useState([]);
@@ -80,48 +81,12 @@ export default function SantaChatModerator({ navIntent }) {
             </span>
           </div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-            <div style={{ position: 'relative', minWidth: 230, flex: 1 }}>
-              <Search
-                size={16}
-                style={{
-                  position: 'absolute',
-                  right: 12,
-                  top: '50%',
-                  transform: 'translateY(-50%)',
-                  color: 'var(--text-muted)',
-                  pointerEvents: 'none',
-                }}
-              />
-              <input
-                type="text"
-                className="form-control"
-                style={{ paddingRight: 36, paddingLeft: searchQuery ? 32 : 12 }}
-                placeholder="ابحث بالاسم للوصول للشات..."
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-              />
-              {searchQuery && (
-                <button
-                  type="button"
-                  onClick={() => setSearchQuery('')}
-                  aria-label="مسح البحث"
-                  style={{
-                    position: 'absolute',
-                    left: 8,
-                    top: '50%',
-                    transform: 'translateY(-50%)',
-                    background: 'none',
-                    border: 'none',
-                    cursor: 'pointer',
-                    color: 'var(--text-muted)',
-                    display: 'inline-flex',
-                    padding: 2,
-                  }}
-                >
-                  <X size={15} />
-                </button>
-              )}
-            </div>
+            <SearchInput
+              value={searchQuery}
+              onChange={setSearchQuery}
+              placeholder="ابحث بالاسم للوصول للشات..."
+              style={{ flex: 1 }}
+            />
 
             <select
               className="form-control"

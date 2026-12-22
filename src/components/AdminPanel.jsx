@@ -18,11 +18,10 @@ import {
   KeyRound,
   Dices,
   MessageCircle,
-  Search,
-  X,
 } from 'lucide-react';
 import { apiRequest, formatAge, formatGender, formatTime, normalizeArabicSearch, subscribeAppEvents } from '../api';
 import SantaChatModerator from './SantaChatModerator';
+import SearchInput from './SearchInput';
 
 export default function AdminPanel({ currentUser, navIntent }) {
   const [subtab, setSubtab] = useState('users'); // 'users' | 'groups' | 'chats'
@@ -65,7 +64,9 @@ export default function AdminPanel({ currentUser, navIntent }) {
   const [dmMessages, setDmMessages] = useState([]);
   const [dmText, setDmText] = useState('');
   const [dmSending, setDmSending] = useState(false);
+  const [pendingSearch, setPendingSearch] = useState('');
   const [userSearch, setUserSearch] = useState('');
+  const [groupMemberSearch, setGroupMemberSearch] = useState('');
   const dmListRef = useRef(null);
 
   const lastDmId = dmMessages.length > 0 ? dmMessages[dmMessages.length - 1].id : null;
@@ -273,11 +274,28 @@ export default function AdminPanel({ currentUser, navIntent }) {
 
   const approvedUsers = users.filter((u) => u.status === 'approved');
   const pendingUsers = users.filter((u) => u.status === 'pending');
+
+  const normalizedPendingSearch = normalizeArabicSearch(pendingSearch);
+  const filteredPendingUsers = !normalizedPendingSearch
+    ? pendingUsers
+    : pendingUsers.filter((u) =>
+        normalizeArabicSearch(
+          `${u.name} ${u.phone} ${(u.wishlist?.items || []).join(' ')} ${u.wishlist?.notes || ''}`
+        ).includes(normalizedPendingSearch)
+      );
+
   const normalizedUserSearch = normalizeArabicSearch(userSearch);
   const filteredUsers = !normalizedUserSearch
     ? users
     : users.filter((u) =>
         normalizeArabicSearch(`${u.name} ${u.phone}`).includes(normalizedUserSearch)
+      );
+
+  const normalizedGroupMemberSearch = normalizeArabicSearch(groupMemberSearch);
+  const filteredApprovedForGroup = !normalizedGroupMemberSearch
+    ? approvedUsers
+    : approvedUsers.filter((u) =>
+        normalizeArabicSearch(`${u.name} ${u.phone}`).includes(normalizedGroupMemberSearch)
       );
 
   const userGroupMap = new Map();
@@ -546,13 +564,24 @@ export default function AdminPanel({ currentUser, navIntent }) {
       {subtab === 'users' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
           <div className="card">
-            <h2 style={{ marginTop: 0, marginBottom: 14 }}>طلبات في انتظار الموافقة ({pendingUsers.length})</h2>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 14 }}>
+              <h2 style={{ margin: 0 }}>طلبات في انتظار الموافقة ({pendingUsers.length})</h2>
+              {pendingUsers.length > 0 && (
+                <SearchInput
+                  value={pendingSearch}
+                  onChange={setPendingSearch}
+                  placeholder="ابحث في الطلبات بالاسم أو الموبايل..."
+                />
+              )}
+            </div>
 
             {pendingUsers.length === 0 ? (
               <p style={{ color: 'var(--text-muted)', margin: 0 }}>لا توجد طلبات جديدة في الانتظار حالياً ✨</p>
+            ) : filteredPendingUsers.length === 0 ? (
+              <p style={{ color: 'var(--text-muted)', margin: 0 }}>لا توجد طلبات مطابقة لبحثك 🔍</p>
             ) : (
               <div className="grid-2">
-                {pendingUsers.map((u) => (
+                {filteredPendingUsers.map((u) => (
                   <div key={u.id} className="card-soft" style={{ borderColor: '#ecd494', background: '#fffcf3' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
                       <div>
@@ -608,48 +637,12 @@ export default function AdminPanel({ currentUser, navIntent }) {
           <div className="card">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 10 }}>
               <h2 style={{ margin: 0 }}>كل الأعضاء وإدارة الأدمن ({users.length})</h2>
-              <div style={{ position: 'relative', minWidth: 230 }}>
-                <Search
-                  size={16}
-                  style={{
-                    position: 'absolute',
-                    right: 12,
-                    top: '50%',
-                    transform: 'translateY(-50%)',
-                    color: 'var(--text-muted)',
-                    pointerEvents: 'none',
-                  }}
-                />
-                <input
-                  type="text"
-                  className="form-control"
-                  style={{ paddingRight: 36, paddingLeft: userSearch ? 32 : 12 }}
-                  placeholder="ابحث بالاسم أو رقم الموبايل..."
-                  value={userSearch}
-                  onChange={(e) => setUserSearch(e.target.value)}
-                />
-                {userSearch && (
-                  <button
-                    type="button"
-                    onClick={() => setUserSearch('')}
-                    aria-label="مسح البحث"
-                    style={{
-                      position: 'absolute',
-                      left: 8,
-                      top: '50%',
-                      transform: 'translateY(-50%)',
-                      background: 'none',
-                      border: 'none',
-                      cursor: 'pointer',
-                      color: 'var(--text-muted)',
-                      display: 'inline-flex',
-                      padding: 2,
-                    }}
-                  >
-                    <X size={15} />
-                  </button>
-                )}
-              </div>
+              <SearchInput
+                value={userSearch}
+                onChange={setUserSearch}
+                placeholder="ابحث بالاسم أو رقم الموبايل..."
+                style={{ minWidth: 230 }}
+              />
             </div>
             <p style={{ color: 'var(--text-muted)', fontSize: '0.88rem', marginTop: 0 }}>
               يمكنك ترقية أي عضو معتمد إلى <strong>مسؤول شات (Santa Claus)</strong> للرد وفتح الحوار في الشات فقط، أو إلى{' '}
@@ -826,34 +819,46 @@ export default function AdminPanel({ currentUser, navIntent }) {
               </div>
 
               <div className="form-group">
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 8 }}>
                   <label className="form-label" style={{ margin: 0 }}>
                     اختر المشاركين في المجموعة ({newGroup.memberIds.length} محدد)
                   </label>
-                  <button
-                    type="button"
-                    className="btn btn-outline btn-sm"
-                    onClick={() =>
-                      setNewGroup((prev) => ({
-                        ...prev,
-                        memberIds:
-                          prev.memberIds.length === availableApprovedUsers.length
-                            ? []
-                            : availableApprovedUsers.map((u) => u.id),
-                      }))
-                    }
-                  >
-                    {availableApprovedUsers.length > 0 && newGroup.memberIds.length === availableApprovedUsers.length
-                      ? 'إلغاء تحديد الكل'
-                      : `تحديد كل المتاحين (${availableApprovedUsers.length})`}
-                  </button>
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                    {approvedUsers.length > 0 && (
+                      <SearchInput
+                        value={groupMemberSearch}
+                        onChange={setGroupMemberSearch}
+                        placeholder="ابحث عن عضو لإضافته..."
+                        style={{ minWidth: 190 }}
+                      />
+                    )}
+                    <button
+                      type="button"
+                      className="btn btn-outline btn-sm"
+                      onClick={() =>
+                        setNewGroup((prev) => ({
+                          ...prev,
+                          memberIds:
+                            prev.memberIds.length === availableApprovedUsers.length
+                              ? []
+                              : availableApprovedUsers.map((u) => u.id),
+                        }))
+                      }
+                    >
+                      {availableApprovedUsers.length > 0 && newGroup.memberIds.length === availableApprovedUsers.length
+                        ? 'إلغاء تحديد الكل'
+                        : `تحديد كل المتاحين (${availableApprovedUsers.length})`}
+                    </button>
+                  </div>
                 </div>
 
                 {approvedUsers.length === 0 ? (
                   <p style={{ color: 'var(--text-muted)' }}>لا يوجد أعضاء معتمدين بعد.</p>
+                ) : filteredApprovedForGroup.length === 0 ? (
+                  <p style={{ color: 'var(--text-muted)' }}>لا يوجد أعضاء معتمدون مطابقون لبحثك 🔍</p>
                 ) : (
                   <div className="chip-list">
-                    {approvedUsers.map((u) => {
+                    {filteredApprovedForGroup.map((u) => {
                       const assigned = userGroupMap.get(u.id);
                       const inOtherGroup = Boolean(assigned && assigned.id !== editingGroupId);
                       const selected = newGroup.memberIds.includes(u.id);
