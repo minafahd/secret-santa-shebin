@@ -14,7 +14,7 @@ export default function PendingScreen({ user, onRefreshUser, navIntent }) {
   const [replyText, setReplyText] = useState('');
   const [sendingReply, setSendingReply] = useState(false);
   const [chatErr, setChatErr] = useState('');
-  const msgBottomRef = useRef(null);
+  const msgListRef = useRef(null);
 
   const loadMessages = async () => {
     try {
@@ -38,15 +38,20 @@ export default function PendingScreen({ user, onRefreshUser, navIntent }) {
     return unsub;
   }, []);
 
+  const lastAdminMsgId =
+    adminMessages.length > 0 ? adminMessages[adminMessages.length - 1].id : null;
+
   useEffect(() => {
-    msgBottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [adminMessages.length]);
+    requestAnimationFrame(() => {
+      if (msgListRef.current) {
+        msgListRef.current.scrollTop = msgListRef.current.scrollHeight;
+      }
+    });
+  }, [adminMessages.length, lastAdminMsgId]);
 
   useEffect(() => {
     if (navIntent?.open === 'pending_chat') {
-      loadMessages().then(() => {
-        msgBottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-      });
+      loadMessages();
     }
   }, [navIntent?.seq]);
 
@@ -123,6 +128,7 @@ export default function PendingScreen({ user, onRefreshUser, navIntent }) {
       </div>
 
       <div
+        ref={msgListRef}
         style={{
           maxHeight: 260,
           overflowY: 'auto',
@@ -150,7 +156,6 @@ export default function PendingScreen({ user, onRefreshUser, navIntent }) {
             </div>
           ))
         )}
-        <div ref={msgBottomRef} />
       </div>
 
       {chatErr && <div className="alert alert-error">{chatErr}</div>}

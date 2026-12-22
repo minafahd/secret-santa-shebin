@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Users,
   Layers,
@@ -64,6 +64,17 @@ export default function AdminPanel({ currentUser, navIntent }) {
   const [dmMessages, setDmMessages] = useState([]);
   const [dmText, setDmText] = useState('');
   const [dmSending, setDmSending] = useState(false);
+  const dmListRef = useRef(null);
+
+  const lastDmId = dmMessages.length > 0 ? dmMessages[dmMessages.length - 1].id : null;
+  useEffect(() => {
+    if (!dmTargetUser) return;
+    requestAnimationFrame(() => {
+      if (dmListRef.current) {
+        dmListRef.current.scrollTop = dmListRef.current.scrollHeight;
+      }
+    });
+  }, [dmTargetUser?.id, dmMessages.length, lastDmId]);
 
   // Swap selection per group: { [groupId]: [userIdA, userIdB] }
   const [swapSelection, setSwapSelection] = useState({});
@@ -1316,6 +1327,7 @@ export default function AdminPanel({ currentUser, navIntent }) {
             </div>
 
             <div
+              ref={dmListRef}
               style={{
                 maxHeight: 260,
                 overflowY: 'auto',

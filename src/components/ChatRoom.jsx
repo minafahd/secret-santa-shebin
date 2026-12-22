@@ -15,7 +15,8 @@ export default function ChatRoom({ assignmentId, mode = 'participant', revealOwn
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
-  const bottomRef = useRef(null);
+  const messagesContainerRef = useRef(null);
+  const chatBoxRef = useRef(null);
 
   const loadMessages = async () => {
     if (!assignmentId) return;
@@ -47,9 +48,20 @@ export default function ChatRoom({ assignmentId, mode = 'participant', revealOwn
     return unsub;
   }, [assignmentId, mode, revealOwnSanta]);
 
+  const lastMsgId = messages.length > 0 ? messages[messages.length - 1].id : null;
+
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages.length]);
+    if (loading) return;
+    requestAnimationFrame(() => {
+      const el = messagesContainerRef.current;
+      if (el) {
+        el.scrollTop = el.scrollHeight;
+      }
+      if (window.innerWidth <= 820 && chatBoxRef.current && assignmentId) {
+        chatBoxRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }
+    });
+  }, [assignmentId, loading, messages.length, lastMsgId]);
 
   const sendMessage = async (bodyToSend) => {
     const clean = (bodyToSend ?? text).trim();
@@ -80,7 +92,7 @@ export default function ChatRoom({ assignmentId, mode = 'participant', revealOwn
   }
 
   return (
-    <div className="chat-box">
+    <div ref={chatBoxRef} className="chat-box">
       <div className="chat-header">
         <div>
           <div style={{ fontWeight: 800, fontSize: '1rem' }}>
@@ -124,7 +136,7 @@ export default function ChatRoom({ assignmentId, mode = 'participant', revealOwn
         )}
       </div>
 
-      <div className="chat-messages">
+      <div ref={messagesContainerRef} className="chat-messages">
         {loading && <p style={{ textAlign: 'center', color: 'var(--text-muted)' }}>جاري تحميل الرسائل...</p>}
         {error && <div className="alert alert-error">{error}</div>}
         {!loading && messages.length === 0 && (
@@ -150,7 +162,6 @@ export default function ChatRoom({ assignmentId, mode = 'participant', revealOwn
             </div>
           );
         })}
-        <div ref={bottomRef} />
       </div>
 
       {mode === 'admin' && (
