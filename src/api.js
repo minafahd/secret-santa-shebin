@@ -209,6 +209,16 @@ export function formatGender(gender) {
   return gender === 'female' ? 'أنثى' : 'ذكر';
 }
 
+export function normalizeArabicSearch(str) {
+  return String(str || '')
+    .toLowerCase()
+    .trim()
+    .replace(/[\u064B-\u065F\u0670]/g, '')
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/ى/g, 'ي')
+    .replace(/ة/g, 'ه');
+}
+
 export function formatAge(birthDate) {
   if (!birthDate) return '';
   const dob = new Date(birthDate);

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { EyeOff } from 'lucide-react';
-import { apiRequest, formatTime, subscribeChatStream } from '../api';
+import { EyeOff, Search, X } from 'lucide-react';
+import { apiRequest, formatTime, normalizeArabicSearch, subscribeChatStream } from '../api';
 import ChatRoom from './ChatRoom';
 
 export default function SantaChatModerator({ navIntent }) {
@@ -9,6 +9,7 @@ export default function SantaChatModerator({ navIntent }) {
   const [selectedThreadId, setSelectedThreadId] = useState(null);
   const [revealedIds, setRevealedIds] = useState([]);
   const [groupFilter, setGroupFilter] = useState('all');
+  const [searchQuery, setSearchQuery] = useState('');
   const [error, setError] = useState('');
 
   const loadChats = async () => {
@@ -54,10 +55,15 @@ export default function SantaChatModerator({ navIntent }) {
     );
   };
 
-  const filteredThreads =
-    groupFilter === 'all'
-      ? threads
-      : threads.filter((t) => String(t.groupId) === String(groupFilter));
+  const normalizedQuery = normalizeArabicSearch(searchQuery);
+  const filteredThreads = threads.filter((t) => {
+    if (groupFilter !== 'all' && String(t.groupId) !== String(groupFilter)) {
+      return false;
+    }
+    if (!normalizedQuery) return true;
+    const haystack = normalizeArabicSearch(`${t.giverName} ${t.receiverName} ${t.groupName}`);
+    return haystack.includes(normalizedQuery);
+  });
 
   const selectedThread = threads.find((t) => t.assignmentId === selectedThreadId);
 
@@ -73,26 +79,75 @@ export default function SantaChatModerator({ navIntent }) {
               تقدر تدخل أي محادثة بين الطرفين وتفتح حوار أو تبعت تلميحات باسم <strong>Santa Claus</strong> (جميع مسؤولي الشات والأدمن يظهرون بنفس اسم Santa Claus).
             </span>
           </div>
-          <select
-            className="form-control"
-            style={{ width: 'auto', minWidth: 200 }}
-            value={groupFilter}
-            onChange={(e) => setGroupFilter(e.target.value)}
-          >
-            <option value="all">كل المجموعات المنشورة</option>
-            {groups.map((g) => (
-              <option key={g.id} value={g.id}>
-                {g.name}
-              </option>
-            ))}
-          </select>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+            <div style={{ position: 'relative', minWidth: 230, flex: 1 }}>
+              <Search
+                size={16}
+                style={{
+                  position: 'absolute',
+                  right: 12,
+                  top: '50%',
+                  transform: 'translateY(-50%)',
+                  color: 'var(--text-muted)',
+                  pointerEvents: 'none',
+                }}
+              />
+              <input
+                type="text"
+                className="form-control"
+                style={{ paddingRight: 36, paddingLeft: searchQuery ? 32 : 12 }}
+                placeholder="ابحث بالاسم للوصول للشات..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  aria-label="مسح البحث"
+                  style={{
+                    position: 'absolute',
+                    left: 8,
+                    top: '50%',
+                    transform: 'translateY(-50%)',
+                    background: 'none',
+                    border: 'none',
+                    cursor: 'pointer',
+                    color: 'var(--text-muted)',
+                    display: 'inline-flex',
+                    padding: 2,
+                  }}
+                >
+                  <X size={15} />
+                </button>
+              )}
+            </div>
+
+            <select
+              className="form-control"
+              style={{ width: 'auto', minWidth: 185 }}
+              value={groupFilter}
+              onChange={(e) => setGroupFilter(e.target.value)}
+            >
+              <option value="all">كل المجموعات المنشورة</option>
+              {groups.map((g) => (
+                <option key={g.id} value={g.id}>
+                  {g.name}
+                </option>
+              ))}
+            </select>
+          </div>
         </div>
       </div>
 
       <div className="chat-layout">
         <div className="thread-list">
           {filteredThreads.length === 0 ? (
-            <div className="card-soft">لا توجد محادثات بعد — قم بنشر مجموعة أولاً لتفعيل الشات.</div>
+            <div className="card-soft">
+              {threads.length === 0
+                ? 'لا توجد محادثات بعد — قم بنشر مجموعة أولاً لتفعيل الشات.'
+                : 'لا توجد محادثات مطابقة للاسم الذي تبحث عنه 🔍'}
+            </div>
           ) : (
             filteredThreads.map((t) => (
               <button

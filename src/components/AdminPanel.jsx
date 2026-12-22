@@ -18,8 +18,10 @@ import {
   KeyRound,
   Dices,
   MessageCircle,
+  Search,
+  X,
 } from 'lucide-react';
-import { apiRequest, formatAge, formatGender, formatTime, subscribeAppEvents } from '../api';
+import { apiRequest, formatAge, formatGender, formatTime, normalizeArabicSearch, subscribeAppEvents } from '../api';
 import SantaChatModerator from './SantaChatModerator';
 
 export default function AdminPanel({ currentUser, navIntent }) {
@@ -63,6 +65,7 @@ export default function AdminPanel({ currentUser, navIntent }) {
   const [dmMessages, setDmMessages] = useState([]);
   const [dmText, setDmText] = useState('');
   const [dmSending, setDmSending] = useState(false);
+  const [userSearch, setUserSearch] = useState('');
   const dmListRef = useRef(null);
 
   const lastDmId = dmMessages.length > 0 ? dmMessages[dmMessages.length - 1].id : null;
@@ -270,6 +273,12 @@ export default function AdminPanel({ currentUser, navIntent }) {
 
   const approvedUsers = users.filter((u) => u.status === 'approved');
   const pendingUsers = users.filter((u) => u.status === 'pending');
+  const normalizedUserSearch = normalizeArabicSearch(userSearch);
+  const filteredUsers = !normalizedUserSearch
+    ? users
+    : users.filter((u) =>
+        normalizeArabicSearch(`${u.name} ${u.phone}`).includes(normalizedUserSearch)
+      );
 
   const userGroupMap = new Map();
   for (const g of groups) {
@@ -597,7 +606,51 @@ export default function AdminPanel({ currentUser, navIntent }) {
           </div>
 
           <div className="card">
-            <h2 style={{ marginTop: 0 }}>كل الأعضاء وإدارة الأدمن ({users.length})</h2>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 10 }}>
+              <h2 style={{ margin: 0 }}>كل الأعضاء وإدارة الأدمن ({users.length})</h2>
+              <div style={{ position: 'relative', minWidth: 230 }}>
+                <Search
+                  size={16}
+                  style={{
+                    position: 'absolute',
+                    right: 12,
+                    top: '50%',
+                    transform: 'translateY(-50%)',
+                    color: 'var(--text-muted)',
+                    pointerEvents: 'none',
+                  }}
+                />
+                <input
+                  type="text"
+                  className="form-control"
+                  style={{ paddingRight: 36, paddingLeft: userSearch ? 32 : 12 }}
+                  placeholder="ابحث بالاسم أو رقم الموبايل..."
+                  value={userSearch}
+                  onChange={(e) => setUserSearch(e.target.value)}
+                />
+                {userSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setUserSearch('')}
+                    aria-label="مسح البحث"
+                    style={{
+                      position: 'absolute',
+                      left: 8,
+                      top: '50%',
+                      transform: 'translateY(-50%)',
+                      background: 'none',
+                      border: 'none',
+                      cursor: 'pointer',
+                      color: 'var(--text-muted)',
+                      display: 'inline-flex',
+                      padding: 2,
+                    }}
+                  >
+                    <X size={15} />
+                  </button>
+                )}
+              </div>
+            </div>
             <p style={{ color: 'var(--text-muted)', fontSize: '0.88rem', marginTop: 0 }}>
               يمكنك ترقية أي عضو معتمد إلى <strong>مسؤول شات (Santa Claus)</strong> للرد وفتح الحوار في الشات فقط، أو إلى{' '}
               <strong>أدمن كامل</strong> لإدارة المجموعات والطلبات. جميع مسؤولي الشات والأدمن يظهرون في الشات بنفس اسم{' '}
@@ -617,7 +670,14 @@ export default function AdminPanel({ currentUser, navIntent }) {
                   </tr>
                 </thead>
                 <tbody>
-                  {users.map((u) => {
+                  {filteredUsers.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: 18 }}>
+                        لا يوجد أعضاء مطابقون لبحثك 🔍
+                      </td>
+                    </tr>
+                  ) : (
+                  filteredUsers.map((u) => {
                     const ug = userGroupMap.get(u.id);
                     return (
                     <tr key={u.id}>
@@ -715,7 +775,8 @@ export default function AdminPanel({ currentUser, navIntent }) {
                       </td>
                     </tr>
                     );
-                  })}
+                  })
+                  )}
                 </tbody>
               </table>
             </div>
