@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Gift, MessageCircle, User, Sparkles, Calendar, Save, CheckCircle2, KeyRound } from 'lucide-react';
-import { apiRequest, formatAge, formatGender, subscribeChatStream } from '../api';
+import { apiRequest, formatAge, formatGender, formatTime, subscribeChatStream } from '../api';
 import ChatRoom from './ChatRoom';
 import WishlistEditor from './WishlistEditor';
 import AnnouncementsBox from './AnnouncementsBox';
@@ -45,9 +45,13 @@ export default function ParticipantView({ user, onRefreshUser }) {
     loadData();
   }, []);
 
+  const refreshThreads = () => {
+    apiRequest('/chat/threads').then((t) => setThreads(t.threads)).catch(() => {});
+  };
+
   useEffect(() => {
     const unsub = subscribeChatStream(() => {
-      apiRequest('/chat/threads').then((t) => setThreads(t.threads)).catch(() => {});
+      refreshThreads();
     });
     return unsub;
   }, []);
@@ -275,8 +279,13 @@ export default function ParticipantView({ user, onRefreshUser }) {
                     {t.subtitle}
                   </div>
                   {t.lastMessage ? (
-                    <div style={{ fontSize: '0.82rem', color: '#333', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                      <strong>{t.lastMessage.display_sender_name}:</strong> {t.lastMessage.body}
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                      <div style={{ fontSize: '0.82rem', color: '#333', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                        <strong>{t.lastMessage.display_sender_name}:</strong> {t.lastMessage.body}
+                      </div>
+                      <span style={{ fontSize: '0.72rem', color: '#888', flexShrink: 0 }}>
+                        {formatTime(t.lastMessage.created_at)}
+                      </span>
                     </div>
                   ) : (
                     <div style={{ fontSize: '0.78rem', color: '#888' }}>ابدأ المحادثة الآن...</div>
@@ -286,7 +295,11 @@ export default function ParticipantView({ user, onRefreshUser }) {
             )}
           </div>
 
-          <ChatRoom assignmentId={selectedThreadId} mode="participant" />
+          <ChatRoom
+            assignmentId={selectedThreadId}
+            mode="participant"
+            onMessageSent={refreshThreads}
+          />
         </div>
       )}
 

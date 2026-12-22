@@ -1,4 +1,51 @@
 const TOKEN_KEY = 'ss_shebin_token';
+const SOUND_MUTE_KEY = 'ss_mute_chime';
+
+export function isSoundMuted() {
+  return localStorage.getItem(SOUND_MUTE_KEY) === '1';
+}
+
+export function setSoundMuted(muted) {
+  if (muted) {
+    localStorage.setItem(SOUND_MUTE_KEY, '1');
+  } else {
+    localStorage.removeItem(SOUND_MUTE_KEY);
+  }
+}
+
+export function playChristmasChime() {
+  if (isSoundMuted()) return;
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+    // Festive Jingle-Bells inspired sparkling sleigh chime (E5 - E5 - E5 - G5)
+    const notes = [
+      { freq: 659.25, delay: 0.0, dur: 0.18 },
+      { freq: 659.25, delay: 0.16, dur: 0.18 },
+      { freq: 659.25, delay: 0.32, dur: 0.28 },
+      { freq: 783.99, delay: 0.52, dur: 0.36 },
+      { freq: 1318.5, delay: 0.52, dur: 0.36 },
+    ];
+    for (const n of notes) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(n.freq, now + n.delay);
+      gain.gain.setValueAtTime(0.001, now + n.delay);
+      gain.gain.exponentialRampToValueAtTime(0.14, now + n.delay + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + n.delay + n.dur);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + n.delay);
+      osc.stop(now + n.delay + n.dur + 0.02);
+    }
+    setTimeout(() => ctx.close().catch(() => {}), 1200);
+  } catch {
+    // ignore audio autoplay restrictions
+  }
+}
 
 export function getToken() {
   return localStorage.getItem(TOKEN_KEY) || '';
@@ -42,6 +89,7 @@ export function subscribeAppEvents({ onMessage, onAnnouncement, onPreApprovalMes
   if (onMessage) {
     source.addEventListener('message', (ev) => {
       try {
+        playChristmasChime();
         onMessage(JSON.parse(ev.data));
       } catch {
         // ignore
@@ -51,6 +99,7 @@ export function subscribeAppEvents({ onMessage, onAnnouncement, onPreApprovalMes
   if (onAnnouncement) {
     source.addEventListener('announcement', (ev) => {
       try {
+        playChristmasChime();
         onAnnouncement(JSON.parse(ev.data));
       } catch {
         // ignore
@@ -60,6 +109,7 @@ export function subscribeAppEvents({ onMessage, onAnnouncement, onPreApprovalMes
   if (onPreApprovalMessage) {
     source.addEventListener('pre_approval_message', (ev) => {
       try {
+        playChristmasChime();
         onPreApprovalMessage(JSON.parse(ev.data));
       } catch {
         // ignore
@@ -69,6 +119,7 @@ export function subscribeAppEvents({ onMessage, onAnnouncement, onPreApprovalMes
   if (onUserApproved) {
     source.addEventListener('user_approved', (ev) => {
       try {
+        playChristmasChime();
         onUserApproved(JSON.parse(ev.data));
       } catch {
         // ignore
@@ -136,6 +187,7 @@ export async function enablePushNotifications() {
     body: { subscription: sub.toJSON() },
   });
 
+  playChristmasChime();
   return sub;
 }
 

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { EyeOff } from 'lucide-react';
-import { apiRequest, subscribeChatStream } from '../api';
+import { apiRequest, formatTime, subscribeChatStream } from '../api';
 import ChatRoom from './ChatRoom';
 
 export default function SantaChatModerator() {
@@ -112,8 +112,13 @@ export default function SantaChatModerator() {
                   )}
                 </div>
                 {t.lastMessage && (
-                  <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginTop: 4, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                    <strong>{t.lastMessage.display_sender_name}:</strong> {t.lastMessage.body}
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, marginTop: 4 }}>
+                    <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                      <strong>{t.lastMessage.display_sender_name}:</strong> {t.lastMessage.body}
+                    </div>
+                    <span style={{ fontSize: '0.72rem', color: '#888', flexShrink: 0 }}>
+                      {formatTime(t.lastMessage.created_at)}
+                    </span>
                   </div>
                 )}
               </button>
@@ -126,6 +131,7 @@ export default function SantaChatModerator() {
           mode="admin"
           revealOwnSanta={selectedThread ? revealedIds.includes(selectedThread.assignmentId) : false}
           onToggleReveal={() => selectedThread && toggleRevealThread(selectedThread.assignmentId)}
+          onMessageSent={loadChats}
         />
       </div>
     </div>

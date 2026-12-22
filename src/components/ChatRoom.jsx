@@ -8,7 +8,7 @@ const ADMIN_ICEBREAKERS = [
   'يلا يا شباب شبين الكوم! متنسوش تفكروا بعض بموعد تسليم الهدايا 🎁🎄',
 ];
 
-export default function ChatRoom({ assignmentId, mode = 'participant', revealOwnSanta = false, onToggleReveal }) {
+export default function ChatRoom({ assignmentId, mode = 'participant', revealOwnSanta = false, onToggleReveal, onMessageSent }) {
   const [thread, setThread] = useState(null);
   const [messages, setMessages] = useState([]);
   const [text, setText] = useState('');
@@ -63,6 +63,7 @@ export default function ChatRoom({ assignmentId, mode = 'participant', revealOwn
       });
       if (bodyToSend === undefined) setText('');
       await loadMessages();
+      onMessageSent?.();
     } catch (err) {
       setError(err.message);
     } finally {

@@ -365,7 +365,7 @@ router.get('/chat/threads', requireAuth, requireApproved, (req, res) => {
        JOIN groups g ON g.id = ca.group_id
        JOIN users r ON r.id = ca.receiver_id
        WHERE g.status = 'published' AND (ca.giver_id = ? OR ca.receiver_id = ?)
-       ORDER BY g.id DESC, ca.id ASC`
+       ORDER BY COALESCE((SELECT MAX(m.id) FROM messages m WHERE m.assignment_id = ca.id), 0) DESC, g.id DESC, ca.id ASC`
     )
     .all(req.user.id, req.user.id);
 
@@ -413,7 +413,7 @@ router.get('/chat/threads', requireAuth, requireApproved, (req, res) => {
     };
   });
 
-  res.json({ threads, groups: publishedGroups });
+  res.json({ threads });
 });
 
 router.get('/chat/threads/:assignmentId/messages', requireAuth, requireApproved, (req, res) => {
@@ -1230,7 +1230,7 @@ router.get('/admin/chats', requireAuth, requireChatModerator, (req, res) => {
        JOIN users gu ON gu.id = ca.giver_id
        JOIN users ru ON ru.id = ca.receiver_id
        WHERE g.status = 'published'
-       ORDER BY g.id DESC, ca.position ASC`
+       ORDER BY COALESCE((SELECT MAX(m.id) FROM messages m WHERE m.assignment_id = ca.id), 0) DESC, g.id DESC, ca.position ASC`
     )
     .all();
 

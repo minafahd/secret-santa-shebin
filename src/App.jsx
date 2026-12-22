@@ -1,6 +1,14 @@
 import React, { useEffect, useState } from 'react';
-import { LogOut, Shield, Gift, Smartphone, MessageSquareHeart } from 'lucide-react';
-import { apiRequest, getToken, setToken } from './api';
+import { LogOut, Shield, Gift, Smartphone, MessageSquareHeart, Bell, BellRing } from 'lucide-react';
+import {
+  apiRequest,
+  enablePushNotifications,
+  getCurrentPushSubscription,
+  getToken,
+  isIosDevice,
+  isStandalonePwa,
+  setToken,
+} from './api';
 import RegisterWizard from './components/RegisterWizard';
 import PendingScreen from './components/PendingScreen';
 import ParticipantView from './components/ParticipantView';
@@ -17,6 +25,13 @@ export default function App() {
   const [showMobileGuide, setShowMobileGuide] = useState(
     () => localStorage.getItem('ss_hide_mobile_guide') !== '1'
   );
+  const [pushSubscribed, setPushSubscribed] = useState(false);
+  const [pushSupported, setPushSupported] = useState(true);
+  const [enablingPush, setEnablingPush] = useState(false);
+  const [pushBannerErr, setPushBannerErr] = useState('');
+
+  const ios = isIosDevice();
+  const standalone = isStandalonePwa();
 
   const urlParams = new URLSearchParams(window.location.search);
   const initialAuthMode = urlParams.get('login') === '1' ? 'login' : 'register';
@@ -57,6 +72,18 @@ export default function App() {
     init();
   }, []);
 
+  useEffect(() => {
+    const supported = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+    setPushSupported(supported);
+    if (supported && user) {
+      getCurrentPushSubscription()
+        .then((sub) => setPushSubscribed(Boolean(sub)))
+        .catch(() => {});
+    } else {
+      setPushSubscribed(false);
+    }
+  }, [user?.id]);
+
   const handleAuthSuccess = (loggedUser) => {
     setUser(loggedUser);
     if (loggedUser.role === 'admin') {
@@ -95,6 +122,26 @@ export default function App() {
     });
   };
 
+  const handleQuickEnablePush = async () => {
+    if (ios && !standalone) {
+      localStorage.removeItem('ss_hide_mobile_guide');
+      setShowMobileGuide(true);
+      return;
+    }
+    setEnablingPush(true);
+    setPushBannerErr('');
+    try {
+      await enablePushNotifications();
+      setPushSubscribed(true);
+    } catch (err) {
+      setPushBannerErr(err.message);
+      localStorage.removeItem('ss_hide_mobile_guide');
+      setShowMobileGuide(true);
+    } finally {
+      setEnablingPush(false);
+    }
+  };
+
   return (
     <>
       <div className="snow-backdrop" />
@@ -112,13 +159,38 @@ export default function App() {
             </div>
 
             <div className="nav-actions">
+              {user && pushSupported && (
+                pushSubscribed ? (
+                  <button
+                    type="button"
+                    className="nav-pill"
+                    style={{ background: 'rgba(25, 122, 84, 0.35)', borderColor: '#3cb982', color: '#dff8ec' }}
+                    onClick={handleToggleGuide}
+                    title="إعدادات الإشعارات والصوت"
+                  >
+                    <BellRing size={16} />
+                    الإشعارات شغالة
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="nav-pill active"
+                    onClick={handleQuickEnablePush}
+                    disabled={enablingPush}
+                  >
+                    <Bell size={16} />
+                    {enablingPush ? 'جاري التفعيل...' : 'فعّل الإشعارات 🔔'}
+                  </button>
+                )
+              )}
+
               <button
                 type="button"
                 className={`nav-pill ${showMobileGuide ? 'active' : ''}`}
                 onClick={handleToggleGuide}
               >
                 <Smartphone size={16} />
-                تثبيت الموبايل والإشعارات
+                تثبيت الموبايل
               </button>
 
               {user && (
@@ -180,12 +252,53 @@ export default function App() {
         </header>
 
         <main className="main-container">
+          {!booting && user && pushSupported && !pushSubscribed && !showMobileGuide && (
+            <div
+              className="card"
+              style={{
+                marginBottom: 16,
+                padding: '12px 16px',
+                background: 'linear-gradient(135deg, #fff5df 0%, #fffdf9 100%)',
+                borderColor: '#e5a93c',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 12,
+                flexWrap: 'wrap',
+              }}
+            >
+              <div style={{ fontSize: '0.92rem', fontWeight: 700 }}>
+                {ios && !standalone
+                  ? '🍏 لتفعيل إشعارات الآيفون: اضغط مشاركة ⬆️ ثم «إضافة للشاشة الرئيسية» وافتح التطبيق من الأيقونة'
+                  : '🔔 فعّل إشعارات الموبايل بضغطة واحدة عشان يوصلك كل رسالة وإشعار جماعي فوراً!'}
+              </div>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={handleQuickEnablePush}
+                disabled={enablingPush}
+              >
+                <Bell size={15} />
+                {ios && !standalone
+                  ? 'عرض الخطوات'
+                  : enablingPush
+                  ? 'جاري التفعيل...'
+                  : 'تفعيل الإشعارات الآن'}
+              </button>
+            </div>
+          )}
+
+          {pushBannerErr && <div className="alert alert-error">{pushBannerErr}</div>}
+
           {!booting && showMobileGuide && (
             <div style={!user ? { maxWidth: 680, margin: '0 auto' } : undefined}>
               <InstallAndPushBanner
                 user={user}
                 deferredPrompt={deferredPrompt}
                 onClearPrompt={() => setDeferredPrompt(null)}
+                pushSubscribed={pushSubscribed}
+                pushSupported={pushSupported}
+                onPushStatusChange={setPushSubscribed}
                 compact
                 onClose={handleDismissGuide}
               />

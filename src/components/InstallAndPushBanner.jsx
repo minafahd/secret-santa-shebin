@@ -1,33 +1,44 @@
-import React, { useEffect, useState } from 'react';
-import { Smartphone, Bell, BellOff, Download, Share, X, CheckCircle2, Sparkles } from 'lucide-react';
+import React, { useState } from 'react';
+import {
+  Smartphone,
+  Bell,
+  BellOff,
+  Download,
+  Share,
+  X,
+  CheckCircle2,
+  Sparkles,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
 import {
   apiRequest,
   disablePushNotifications,
   enablePushNotifications,
-  getCurrentPushSubscription,
   isIosDevice,
+  isSoundMuted,
   isStandalonePwa,
+  playChristmasChime,
+  setSoundMuted,
 } from '../api';
 
-export default function InstallAndPushBanner({ user, deferredPrompt, onClearPrompt, compact = false, onClose }) {
-  const [pushSubscribed, setPushSubscribed] = useState(false);
-  const [pushSupported, setPushSupported] = useState(true);
+export default function InstallAndPushBanner({
+  user,
+  deferredPrompt,
+  onClearPrompt,
+  pushSubscribed,
+  pushSupported,
+  onPushStatusChange,
+  compact = false,
+  onClose,
+}) {
   const [busy, setBusy] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
   const [errMsg, setErrMsg] = useState('');
+  const [muted, setMuted] = useState(() => isSoundMuted());
 
   const ios = isIosDevice();
   const standalone = isStandalonePwa();
-
-  useEffect(() => {
-    const supported = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
-    setPushSupported(supported);
-    if (supported && user) {
-      getCurrentPushSubscription()
-        .then((sub) => setPushSubscribed(Boolean(sub)))
-        .catch(() => {});
-    }
-  }, [user]);
 
   const handleInstallClick = async () => {
     if (!deferredPrompt) return;
@@ -45,7 +56,7 @@ export default function InstallAndPushBanner({ user, deferredPrompt, onClearProm
     setStatusMsg('');
     try {
       await enablePushNotifications();
-      setPushSubscribed(true);
+      onPushStatusChange?.(true);
       setStatusMsg('تم تفعيل إشعارات الموبايل بنجاح 🔔 ستصلك الرسائل والإشعارات الجماعية فوراً!');
     } catch (err) {
       setErrMsg(err.message);
@@ -60,7 +71,7 @@ export default function InstallAndPushBanner({ user, deferredPrompt, onClearProm
     setStatusMsg('');
     try {
       await disablePushNotifications();
-      setPushSubscribed(false);
+      onPushStatusChange?.(false);
       setStatusMsg('تم إيقاف الإشعارات على هذا الجهاز.');
     } catch (err) {
       setErrMsg(err.message);
@@ -74,6 +85,7 @@ export default function InstallAndPushBanner({ user, deferredPrompt, onClearProm
     setErrMsg('');
     setStatusMsg('');
     try {
+      playChristmasChime();
       const res = await apiRequest('/push/test', { method: 'POST' });
       if (res.sent > 0) {
         setStatusMsg('تم إرسال إشعار تجريبي لموبايلك! تفقد شريط الإشعارات 🔔');
@@ -84,6 +96,15 @@ export default function InstallAndPushBanner({ user, deferredPrompt, onClearProm
       setErrMsg(err.message);
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleToggleSound = () => {
+    const next = !muted;
+    setSoundMuted(next);
+    setMuted(next);
+    if (!next) {
+      playChristmasChime();
     }
   };
 
@@ -210,7 +231,7 @@ export default function InstallAndPushBanner({ user, deferredPrompt, onClearProm
                         disabled={busy}
                       >
                         <Sparkles size={14} />
-                        إرسال إشعار تجريبي
+                        إرسال إشعار تجريبي + رنة الكريسماس
                       </button>
                       <button
                         type="button"
@@ -233,6 +254,16 @@ export default function InstallAndPushBanner({ user, deferredPrompt, onClearProm
                       {busy ? 'جاري التفعيل...' : 'تفعيل إشعارات الرسائل والتنبيهات على الموبايل'}
                     </button>
                   )}
+
+                  <button
+                    type="button"
+                    className="btn btn-outline btn-sm"
+                    onClick={handleToggleSound}
+                    title="نغمة الكريسماس داخل التطبيق"
+                  >
+                    {muted ? <VolumeX size={14} /> : <Volume2 size={14} />}
+                    {muted ? 'الصوت: صامت' : 'صوت الكريسماس 🎄'}
+                  </button>
                 </div>
               )}
             </div>
