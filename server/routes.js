@@ -1532,4 +1532,32 @@ router.post('/admin/announcements', requireAuth, requireAdmin, async (req, res) 
   });
 });
 
+router.delete('/admin/announcements/:id', requireAuth, requireAdmin, (req, res) => {
+  const announcementId = Number(req.params.id);
+  const existing = db.prepare('SELECT id FROM announcements WHERE id = ?').get(announcementId);
+  if (!existing) {
+    return res.status(404).json({ error: 'الإشعار غير موجود' });
+  }
+
+  db.prepare('DELETE FROM announcements WHERE id = ?').run(announcementId);
+  const approvedIds = db
+    .prepare("SELECT id FROM users WHERE status = 'approved'")
+    .all()
+    .map((r) => r.id);
+  broadcastEventToUsers(approvedIds, 'announcement', { action: 'deleted', id: announcementId });
+
+  res.json({ ok: true });
+});
+
+router.delete('/admin/announcements', requireAuth, requireAdmin, (req, res) => {
+  const result = db.prepare('DELETE FROM announcements').run();
+  const approvedIds = db
+    .prepare("SELECT id FROM users WHERE status = 'approved'")
+    .all()
+    .map((r) => r.id);
+  broadcastEventToUsers(approvedIds, 'announcement', { action: 'deleted' });
+
+  res.json({ ok: true, deletedCount: Number(result.changes || 0) });
+});
+
 module.exports = router;

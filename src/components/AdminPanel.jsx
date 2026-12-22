@@ -38,6 +38,8 @@ export default function AdminPanel({ currentUser }) {
     alsoPostToChats: false,
   });
   const [sendingBroadcast, setSendingBroadcast] = useState(false);
+  const [confirmClearAllAnn, setConfirmClearAllAnn] = useState(false);
+  const [deletingAnnId, setDeletingAnnId] = useState(null);
   const [chatThreadCount, setChatThreadCount] = useState(0);
 
   const [copied, setCopied] = useState(false);
@@ -408,6 +410,35 @@ export default function AdminPanel({ currentUser }) {
       setError(err.message);
     } finally {
       setSendingBroadcast(false);
+    }
+  };
+
+  const handleDeleteAnnouncement = async (announcementId) => {
+    setError('');
+    setDeletingAnnId(announcementId);
+    try {
+      await apiRequest(`/admin/announcements/${announcementId}`, { method: 'DELETE' });
+      await loadAll();
+      showSuccess('تم حذف الإشعار الجماعي بنجاح');
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setDeletingAnnId(null);
+    }
+  };
+
+  const handleClearAllAnnouncements = async () => {
+    setError('');
+    setDeletingAnnId('all');
+    try {
+      await apiRequest('/admin/announcements', { method: 'DELETE' });
+      setConfirmClearAllAnn(false);
+      await loadAll();
+      showSuccess('تم مسح جميع الإشعارات القديمة بنجاح 🗑️');
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setDeletingAnnId(null);
     }
   };
 
@@ -1017,7 +1048,45 @@ export default function AdminPanel({ currentUser }) {
           </div>
 
           <div className="card">
-            <h3 style={{ marginTop: 0 }}>سجل الإشعارات الجماعية المرسلة ({announcements.length})</h3>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 14 }}>
+              <h3 style={{ margin: 0 }}>سجل الإشعارات الجماعية المرسلة ({announcements.length})</h3>
+              {announcements.length > 0 && (
+                confirmClearAllAnn ? (
+                  <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                    <span style={{ fontSize: '0.85rem', color: 'var(--crimson-dark)', fontWeight: 700 }}>
+                      متأكد من مسح كل الإشعارات؟
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={deletingAnnId === 'all'}
+                      onClick={handleClearAllAnnouncements}
+                    >
+                      <Trash2 size={14} />
+                      {deletingAnnId === 'all' ? 'جاري المسح...' : 'تأكيد مسح الكل'}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-outline btn-sm"
+                      disabled={deletingAnnId === 'all'}
+                      onClick={() => setConfirmClearAllAnn(false)}
+                    >
+                      إلغاء
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn btn-danger-outline btn-sm"
+                    onClick={() => setConfirmClearAllAnn(true)}
+                  >
+                    <Trash2 size={14} />
+                    مسح كل الإشعارات القديمة
+                  </button>
+                )
+              )}
+            </div>
+
             {announcements.length === 0 ? (
               <p style={{ color: 'var(--text-muted)', margin: 0 }}>لم يتم إرسال إشعارات جماعية بعد.</p>
             ) : (
@@ -1026,12 +1095,23 @@ export default function AdminPanel({ currentUser }) {
                   <div key={a.id} className="card-soft">
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 4 }}>
                       <strong>{a.title}</strong>
-                      <div style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: '0.8rem', color: 'var(--text-muted)' }}>
+                      <div style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: '0.8rem', color: 'var(--text-muted)', flexWrap: 'wrap' }}>
                         <span className="badge badge-approved">
                           {a.target_type === 'all' ? 'الجميع' : a.group_name || 'مجموعة'}
                         </span>
                         <span>بواسطة: {a.sender_name || 'أدمن'}</span>
                         <span>{formatTime(a.created_at)}</span>
+                        <button
+                          type="button"
+                          className="btn btn-danger-outline btn-sm"
+                          style={{ padding: '3px 8px', fontSize: '0.76rem' }}
+                          disabled={deletingAnnId === a.id || deletingAnnId === 'all'}
+                          onClick={() => handleDeleteAnnouncement(a.id)}
+                          title="حذف هذا الإشعار"
+                        >
+                          <Trash2 size={13} />
+                          مسح
+                        </button>
                       </div>
                     </div>
                     <div style={{ fontSize: '0.9rem', whiteSpace: 'pre-wrap' }}>{a.body}</div>

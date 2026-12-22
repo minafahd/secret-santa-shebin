@@ -99,8 +99,11 @@ export function subscribeAppEvents({ onMessage, onAnnouncement, onPreApprovalMes
   if (onAnnouncement) {
     source.addEventListener('announcement', (ev) => {
       try {
-        playChristmasChime();
-        onAnnouncement(JSON.parse(ev.data));
+        const data = JSON.parse(ev.data);
+        if (data?.action !== 'deleted') {
+          playChristmasChime();
+        }
+        onAnnouncement(data);
       } catch {
         // ignore
       }
