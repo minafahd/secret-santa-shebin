@@ -12,7 +12,6 @@ import {
   Rocket,
   Plus,
   Trash2,
-  Wand2,
   Share2,
   Megaphone,
   Send,
@@ -266,17 +265,6 @@ export default function AdminPanel({ currentUser, navIntent }) {
       setError(err.message);
     } finally {
       setResetPwSaving(false);
-    }
-  };
-
-  const handleSeedDemo = async () => {
-    setError('');
-    try {
-      const res = await apiRequest('/admin/seed-demo', { method: 'POST' });
-      await loadAll();
-      showSuccess(res.message);
-    } catch (err) {
-      setError(err.message);
     }
   };
 
@@ -549,13 +537,7 @@ export default function AdminPanel({ currentUser, navIntent }) {
       {subtab === 'users' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
           <div className="card">
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 14 }}>
-              <h2 style={{ margin: 0 }}>طلبات في انتظار الموافقة ({pendingUsers.length})</h2>
-              <button type="button" className="btn btn-outline btn-sm" onClick={handleSeedDemo}>
-                <Wand2 size={15} />
-                إضافة شباب تجريبيين للتجربة (Demo)
-              </button>
-            </div>
+            <h2 style={{ marginTop: 0, marginBottom: 14 }}>طلبات في انتظار الموافقة ({pendingUsers.length})</h2>
 
             {pendingUsers.length === 0 ? (
               <p style={{ color: 'var(--text-muted)', margin: 0 }}>لا توجد طلبات جديدة في الانتظار حالياً ✨</p>

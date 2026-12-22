@@ -1270,63 +1270,6 @@ router.get('/admin/chats', requireAuth, requireChatModerator, (req, res) => {
   res.json({ threads, groups: publishedGroups });
 });
 
-router.post('/admin/seed-demo', requireAuth, requireAdmin, (req, res) => {
-  const demoUsers = [
-    {
-      name: 'أحمد محسن',
-      phone: '01011111111',
-      gender: 'male',
-      birth_date: '1999-05-14',
-      wishlist: { items: ['سماعة بلوتوث', 'مج حراري للقهوة', 'تيشيرت قطن أسود'], notes: 'بحب الحاجات العملية واللون الكحلي أو الأسود' },
-      status: 'approved',
-    },
-    {
-      name: 'سارة عادل',
-      phone: '01022222222',
-      gender: 'female',
-      birth_date: '2000-11-03',
-      wishlist: { items: ['شمعة معطرة فانيليا', 'دفتر تخطيط 2027', 'إكسسوار فضي بسيط'], notes: 'بحب الهدايا الهادية والألوان الباستيل' },
-      status: 'approved',
-    },
-    {
-      name: 'يوسف طارق',
-      phone: '01033333333',
-      gender: 'male',
-      birth_date: '1998-08-22',
-      wishlist: { items: ['كتاب تنمية أو رواية', 'قهوة فرنسي أو إسبريسو', 'شرابات شتوي ملونة'], notes: 'مقاس 43 لو في حاجة للبس' },
-      status: 'approved',
-    },
-    {
-      name: 'مريم حسام',
-      phone: '01044444444',
-      gender: 'female',
-      birth_date: '2001-02-18',
-      wishlist: { items: ['برفان هادي', 'طقم شاي أو ماتشا', 'جراب موبايل لطيف'], notes: 'iPhone 15' },
-      status: 'approved',
-    },
-    {
-      name: 'كريم وليد',
-      phone: '01055555555',
-      gender: 'male',
-      birth_date: '1999-12-01',
-      wishlist: { items: ['كورة أو أدوات جيم', 'باور بانك صغير', 'شوكولاتة دارك'], notes: 'أي مفاجأة لطيفة من ذوقك!' },
-      status: 'pending',
-    },
-  ];
-
-  const pw = hashPassword('123456');
-  const insertUser = db.prepare(
-    `INSERT OR IGNORE INTO users (name, phone, password_hash, gender, birth_date, wishlist, status, role)
-     VALUES (?, ?, ?, ?, ?, ?, ?, 'member')`
-  );
-
-  for (const u of demoUsers) {
-    insertUser.run(u.name, u.phone, pw, u.gender, u.birth_date, JSON.stringify(u.wishlist), u.status);
-  }
-
-  res.json({ ok: true, message: 'تم إضافة 5 مشاركين تجريبيين (4 معتمدين + 1 في الانتظار) بكلمة مرور 123456' });
-});
-
 // ---------------------------------------------------------------------------
 // Push Notifications & Group Announcements
 // ---------------------------------------------------------------------------
