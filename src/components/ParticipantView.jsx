@@ -5,12 +5,32 @@ import ChatRoom from './ChatRoom';
 import WishlistEditor from './WishlistEditor';
 import AnnouncementsBox from './AnnouncementsBox';
 
-export default function ParticipantView({ user, onRefreshUser, navIntent }) {
-  const [tab, setTab] = useState('matches'); // 'matches' | 'chat' | 'profile'
+export default function ParticipantView({
+  user,
+  onRefreshUser,
+  navIntent,
+  navState,
+  pushNav,
+  replaceNav,
+  popNavOrReplace,
+}) {
+  const [localTab, setLocalTab] = useState('matches'); // 'matches' | 'chat' | 'profile'
   const [matchesData, setMatchesData] = useState({ matches: [], draftGroups: [] });
   const [threads, setThreads] = useState([]);
-  const [selectedThreadId, setSelectedThreadId] = useState(null);
+  const [localThreadId, setLocalThreadId] = useState(null);
   const [loading, setLoading] = useState(true);
+
+  const tab = navState?.participantTab ?? localTab;
+  const selectedThreadId = navState?.participantThreadId ?? localThreadId;
+  const setTab = (nextTab) => {
+    setLocalTab(nextTab);
+    if (pushNav) pushNav({ participantTab: nextTab });
+  };
+  const setSelectedThreadId = (nextId, push = true) => {
+    setLocalThreadId(nextId);
+    if (push && pushNav) pushNav({ participantThreadId: nextId });
+    else if (!push && replaceNav) replaceNav({ participantThreadId: nextId });
+  };
 
   // Profile form
   const [profileName, setProfileName] = useState(user.name);
@@ -33,8 +53,9 @@ export default function ParticipantView({ user, onRefreshUser, navIntent }) {
       ]);
       setMatchesData(m);
       setThreads(t.threads);
-      if (t.threads.length > 0) {
-        setSelectedThreadId((prev) => prev || (navIntent?.threadId ? navIntent.threadId : t.threads[0].assignmentId));
+      if (t.threads.length > 0 && !selectedThreadId) {
+        const initialId = navIntent?.threadId ? navIntent.threadId : t.threads[0].assignmentId;
+        setSelectedThreadId(initialId, false);
       }
     } finally {
       setLoading(false);
@@ -48,13 +69,13 @@ export default function ParticipantView({ user, onRefreshUser, navIntent }) {
   useEffect(() => {
     if (!navIntent) return;
     if (navIntent.open === 'chat') {
-      setTab('chat');
+      setLocalTab('chat');
       if (navIntent.threadId) {
-        setSelectedThreadId(navIntent.threadId);
+        setLocalThreadId(navIntent.threadId);
       }
       refreshThreads();
     } else if (navIntent.open === 'matches') {
-      setTab('matches');
+      setLocalTab('matches');
       loadData();
     }
   }, [navIntent?.seq]);
@@ -71,8 +92,19 @@ export default function ParticipantView({ user, onRefreshUser, navIntent }) {
   }, []);
 
   const openChatThread = (assignmentId) => {
-    setSelectedThreadId(assignmentId);
-    setTab('chat');
+    setLocalThreadId(assignmentId);
+    setLocalTab('chat');
+    if (pushNav) {
+      pushNav({ participantTab: 'chat', participantThreadId: assignmentId });
+    }
+  };
+
+  const handleChatBack = () => {
+    if (popNavOrReplace) {
+      popNavOrReplace((s) => (s.__depth || 0) > 0, { participantTab: 'matches' });
+    } else {
+      setTab('matches');
+    }
   };
 
   const handleSaveProfile = async (e) => {
@@ -313,6 +345,7 @@ export default function ParticipantView({ user, onRefreshUser, navIntent }) {
             assignmentId={selectedThreadId}
             mode="participant"
             onMessageSent={refreshThreads}
+            onBack={handleChatBack}
           />
         </div>
       )}

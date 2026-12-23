@@ -739,6 +739,17 @@ th {
   }
 }
 
+.chat-back-btn {
+  display: none;
+  flex-shrink: 0;
+}
+
+@media (max-width: 820px) {
+  .chat-back-btn {
+    display: inline-flex;
+  }
+}
+
 /* Delete confirmation modal */
 .modal-backdrop {
   position: fixed;

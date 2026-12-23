@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { LogOut, Shield, Gift, Smartphone, MessageSquareHeart, Bell, BellRing } from 'lucide-react';
 import {
   apiRequest,
@@ -33,15 +33,38 @@ function parseNavIntentFromUrl(urlStr) {
 }
 
 export default function App() {
+  const urlParams = new URLSearchParams(window.location.search);
+  const initialAuthMode = urlParams.get('login') === '1' ? 'login' : 'register';
+  const initialShowGuide = localStorage.getItem('ss_hide_mobile_guide') !== '1';
+
+  const makeDefaultNavState = (overrides = {}) => ({
+    __ss: true,
+    __depth: 0,
+    appView: 'participant',
+    showMobileGuide: initialShowGuide,
+    authMode: initialAuthMode,
+    registerStep: 0,
+    participantTab: 'matches',
+    participantThreadId: null,
+    adminSubtab: 'users',
+    adminModal: null,
+    adminDmUserId: null,
+    santaThreadId: null,
+    ...overrides,
+  });
+
+  const restoredFromHistoryRef = useRef(Boolean(window.history.state?.__ss));
+  const initialNavState = window.history.state?.__ss
+    ? window.history.state
+    : makeDefaultNavState();
+
   const [user, setUser] = useState(null);
   const [appInfo, setAppInfo] = useState(null);
   const [booting, setBooting] = useState(true);
-  const [view, setView] = useState('participant'); // 'participant' | 'admin'
+  const [navState, setNavState] = useState(initialNavState);
+  const navStateRef = useRef(initialNavState);
   const [navIntent, setNavIntent] = useState(() => parseNavIntentFromUrl(window.location.href));
   const [deferredPrompt, setDeferredPrompt] = useState(null);
-  const [showMobileGuide, setShowMobileGuide] = useState(
-    () => localStorage.getItem('ss_hide_mobile_guide') !== '1'
-  );
   const [pushSubscribed, setPushSubscribed] = useState(false);
   const [pushSupported, setPushSupported] = useState(true);
   const [enablingPush, setEnablingPush] = useState(false);
@@ -49,9 +72,70 @@ export default function App() {
 
   const ios = isIosDevice();
   const standalone = isStandalonePwa();
+  const view = navState.appView;
+  const showMobileGuide = navState.showMobileGuide;
 
-  const urlParams = new URLSearchParams(window.location.search);
-  const initialAuthMode = urlParams.get('login') === '1' ? 'login' : 'register';
+  const pushNav = useCallback((patch) => {
+    const curr = navStateRef.current;
+    const changed = Object.keys(patch).some((k) => curr[k] !== patch[k]);
+    if (!changed) return;
+    const next = {
+      ...curr,
+      ...patch,
+      __ss: true,
+      __depth: (curr.__depth || 0) + 1,
+    };
+    navStateRef.current = next;
+    setNavState(next);
+    window.history.pushState(next, '', window.location.pathname + window.location.search);
+  }, []);
+
+  const replaceNav = useCallback((patch) => {
+    const curr = navStateRef.current;
+    const next = { ...curr, ...patch, __ss: true };
+    navStateRef.current = next;
+    setNavState(next);
+    window.history.replaceState(next, '', window.location.pathname + window.location.search);
+  }, []);
+
+  const popNavOrReplace = useCallback((predicate, fallbackPatch) => {
+    const curr = navStateRef.current;
+    if ((curr.__depth || 0) > 0 && predicate(curr)) {
+      window.history.back();
+    } else {
+      replaceNav(fallbackPatch);
+    }
+  }, [replaceNav]);
+
+  const setView = useCallback(
+    (nextView) => {
+      pushNav({ appView: nextView, adminModal: null, adminDmUserId: null });
+    },
+    [pushNav]
+  );
+
+  useEffect(() => {
+    if (!window.history.state?.__ss) {
+      window.history.replaceState(navStateRef.current, '', window.location.pathname + window.location.search);
+    }
+    const onPopState = (e) => {
+      if (e.state && e.state.__ss) {
+        navStateRef.current = e.state;
+        setNavState(e.state);
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  const prevScreenKeyRef = useRef(null);
+  const screenKey = `${Boolean(user)}:${user?.status || ''}:${navState.appView}:${navState.participantTab}:${navState.adminSubtab}:${navState.authMode}:${navState.registerStep}`;
+  useEffect(() => {
+    if (prevScreenKeyRef.current && prevScreenKeyRef.current !== screenKey) {
+      window.scrollTo({ top: 0, behavior: 'instant' });
+    }
+    prevScreenKeyRef.current = screenKey;
+  }, [screenKey]);
 
   useEffect(() => {
     const onBeforeInstall = (e) => {
@@ -76,16 +160,56 @@ export default function App() {
 
   useEffect(() => {
     if (!user || !navIntent) return;
-    if (navIntent.open === 'chat' || navIntent.open === 'matches') {
-      setView('participant');
-    } else if (navIntent.open === 'admin_dm' && user.role === 'admin') {
-      setView('admin');
-    } else if (navIntent.open === 'santa_chat') {
-      if (user.role === 'admin') setView('admin');
-      else if (user.role === 'chat_mod') setView('santa_chat');
+    const hadOpenParam = window.location.search.includes('open=');
+    const homeView =
+      user.role === 'admin' ? 'admin' : user.role === 'chat_mod' ? 'santa_chat' : 'participant';
+
+    if (hadOpenParam) {
+      const baseState = makeDefaultNavState({
+        appView: homeView,
+        showMobileGuide: navStateRef.current.showMobileGuide,
+      });
+      navStateRef.current = baseState;
+      setNavState(baseState);
+      window.history.replaceState(baseState, '', '/');
     }
-    if (window.location.search.includes('open=')) {
-      window.history.replaceState({}, '', '/');
+
+    if (navIntent.open === 'chat') {
+      pushNav({
+        appView: 'participant',
+        participantTab: 'chat',
+        participantThreadId: navIntent.threadId || navStateRef.current.participantThreadId,
+        adminModal: null,
+        adminDmUserId: null,
+      });
+    } else if (navIntent.open === 'matches') {
+      if (hadOpenParam) {
+        replaceNav({ appView: 'participant', participantTab: 'matches' });
+      } else {
+        pushNav({ appView: 'participant', participantTab: 'matches', adminModal: null, adminDmUserId: null });
+      }
+    } else if (navIntent.open === 'admin_dm' && user.role === 'admin') {
+      pushNav({
+        appView: 'admin',
+        adminSubtab: 'users',
+        adminModal: 'dm',
+        adminDmUserId: navIntent.userId || null,
+      });
+    } else if (navIntent.open === 'santa_chat') {
+      if (user.role === 'admin') {
+        pushNav({
+          appView: 'admin',
+          adminSubtab: 'chats',
+          adminModal: null,
+          adminDmUserId: null,
+          santaThreadId: navIntent.threadId || navStateRef.current.santaThreadId,
+        });
+      } else if (user.role === 'chat_mod') {
+        pushNav({
+          appView: 'santa_chat',
+          santaThreadId: navIntent.threadId || navStateRef.current.santaThreadId,
+        });
+      }
     }
   }, [user?.id, navIntent?.seq]);
 
@@ -103,10 +227,19 @@ export default function App() {
           const me = await apiRequest('/auth/me');
           setUser(me.user);
           if (!navIntent) {
-            if (me.user.role === 'admin') {
-              setView('admin');
-            } else if (me.user.role === 'chat_mod') {
-              setView('santa_chat');
+            const defaultView =
+              me.user.role === 'admin'
+                ? 'admin'
+                : me.user.role === 'chat_mod'
+                ? 'santa_chat'
+                : 'participant';
+            if (!restoredFromHistoryRef.current) {
+              replaceNav({ appView: defaultView });
+            } else if (
+              (navStateRef.current.appView === 'admin' && me.user.role !== 'admin') ||
+              (navStateRef.current.appView === 'santa_chat' && me.user.role !== 'chat_mod')
+            ) {
+              replaceNav({ appView: defaultView });
             }
           }
         } catch {
@@ -132,13 +265,19 @@ export default function App() {
 
   const handleAuthSuccess = (loggedUser) => {
     setUser(loggedUser);
-    if (loggedUser.role === 'admin') {
-      setView('admin');
-    } else if (loggedUser.role === 'chat_mod') {
-      setView('santa_chat');
-    } else {
-      setView('participant');
-    }
+    const defaultView =
+      loggedUser.role === 'admin'
+        ? 'admin'
+        : loggedUser.role === 'chat_mod'
+        ? 'santa_chat'
+        : 'participant';
+    const nextBase = makeDefaultNavState({
+      appView: defaultView,
+      showMobileGuide: navStateRef.current.showMobileGuide,
+    });
+    navStateRef.current = nextBase;
+    setNavState(nextBase);
+    window.history.replaceState(nextBase, '', '/');
   };
 
   const handleLogout = async () => {
@@ -149,29 +288,35 @@ export default function App() {
     }
     setToken('');
     setUser(null);
+    const resetBase = makeDefaultNavState({
+      appView: 'participant',
+      authMode: 'login',
+      showMobileGuide: navStateRef.current.showMobileGuide,
+    });
+    navStateRef.current = resetBase;
+    setNavState(resetBase);
+    window.history.replaceState(resetBase, '', '/');
   };
 
   const handleDismissGuide = () => {
     localStorage.setItem('ss_hide_mobile_guide', '1');
-    setShowMobileGuide(false);
+    popNavOrReplace((s) => Boolean(s.showMobileGuide), { showMobileGuide: false });
   };
 
   const handleToggleGuide = () => {
-    setShowMobileGuide((prev) => {
-      const next = !prev;
-      if (next) {
-        localStorage.removeItem('ss_hide_mobile_guide');
-      } else {
-        localStorage.setItem('ss_hide_mobile_guide', '1');
-      }
-      return next;
-    });
+    if (navStateRef.current.showMobileGuide) {
+      localStorage.setItem('ss_hide_mobile_guide', '1');
+      popNavOrReplace((s) => Boolean(s.showMobileGuide), { showMobileGuide: false });
+    } else {
+      localStorage.removeItem('ss_hide_mobile_guide');
+      pushNav({ showMobileGuide: true });
+    }
   };
 
   const handleQuickEnablePush = async () => {
     if (ios && !standalone) {
       localStorage.removeItem('ss_hide_mobile_guide');
-      setShowMobileGuide(true);
+      pushNav({ showMobileGuide: true });
       return;
     }
     setEnablingPush(true);
@@ -182,7 +327,7 @@ export default function App() {
     } catch (err) {
       setPushBannerErr(err.message);
       localStorage.removeItem('ss_hide_mobile_guide');
-      setShowMobileGuide(true);
+      pushNav({ showMobileGuide: true });
     } finally {
       setEnablingPush(false);
     }
@@ -359,16 +504,40 @@ export default function App() {
             <RegisterWizard
               initialMode={initialAuthMode}
               appInfo={appInfo}
+              navState={navState}
+              pushNav={pushNav}
+              popNavOrReplace={popNavOrReplace}
               onSuccess={handleAuthSuccess}
             />
           ) : user.status !== 'approved' ? (
             <PendingScreen user={user} onRefreshUser={setUser} navIntent={navIntent} />
           ) : user.role === 'admin' && view === 'admin' ? (
-            <AdminPanel currentUser={user} navIntent={navIntent} />
+            <AdminPanel
+              currentUser={user}
+              navIntent={navIntent}
+              navState={navState}
+              pushNav={pushNav}
+              replaceNav={replaceNav}
+              popNavOrReplace={popNavOrReplace}
+            />
           ) : user.role === 'chat_mod' && view === 'santa_chat' ? (
-            <SantaChatModerator navIntent={navIntent} />
+            <SantaChatModerator
+              navIntent={navIntent}
+              navState={navState}
+              pushNav={pushNav}
+              replaceNav={replaceNav}
+              popNavOrReplace={popNavOrReplace}
+            />
           ) : (
-            <ParticipantView user={user} onRefreshUser={setUser} navIntent={navIntent} />
+            <ParticipantView
+              user={user}
+              onRefreshUser={setUser}
+              navIntent={navIntent}
+              navState={navState}
+              pushNav={pushNav}
+              replaceNav={replaceNav}
+              popNavOrReplace={popNavOrReplace}
+            />
           )}
         </main>
       </div>

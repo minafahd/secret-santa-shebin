@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Send, Eye, ShieldAlert } from 'lucide-react';
+import { Send, Eye, ShieldAlert, ArrowRight } from 'lucide-react';
 import { apiRequest, formatTime, subscribeChatStream } from '../api';
 
 const ADMIN_ICEBREAKERS = [
@@ -8,7 +8,14 @@ const ADMIN_ICEBREAKERS = [
   'يلا يا شباب شبين الكوم! متنسوش تفكروا بعض بموعد تسليم الهدايا 🎁🎄',
 ];
 
-export default function ChatRoom({ assignmentId, mode = 'participant', revealOwnSanta = false, onToggleReveal, onMessageSent }) {
+export default function ChatRoom({
+  assignmentId,
+  mode = 'participant',
+  revealOwnSanta = false,
+  onToggleReveal,
+  onMessageSent,
+  onBack,
+}) {
   const [thread, setThread] = useState(null);
   const [messages, setMessages] = useState([]);
   const [text, setText] = useState('');
@@ -94,24 +101,37 @@ export default function ChatRoom({ assignmentId, mode = 'participant', revealOwn
   return (
     <div ref={chatBoxRef} className="chat-box">
       <div className="chat-header">
-        <div>
-          <div style={{ fontWeight: 800, fontSize: '1rem' }}>
-            {mode === 'admin' && thread
-              ? `${thread.giverName} ➔ ${thread.receiverName}`
-              : thread?.myRole === 'giver'
-              ? `هدية لـ ${thread.partnerName}`
-              : 'Secret Santa 🎁'}
-          </div>
-          {thread && (
-            <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
-              {thread.groupName} •{' '}
-              {mode === 'admin'
-                ? 'تشارك الآن باسم: Santa Claus 🎅'
-                : thread.myRole === 'giver'
-                ? 'رسائلك تظهر له باسم: Secret Santa'
-                : 'رسائل السيكرت سانتا مخفية باسم: Secret Santa'}
-            </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+          {onBack && (
+            <button
+              type="button"
+              className="btn btn-sm btn-outline chat-back-btn"
+              onClick={onBack}
+              title="رجوع"
+            >
+              <ArrowRight size={15} />
+              رجوع
+            </button>
           )}
+          <div style={{ minWidth: 0 }}>
+            <div style={{ fontWeight: 800, fontSize: '1rem' }}>
+              {mode === 'admin' && thread
+                ? `${thread.giverName} ➔ ${thread.receiverName}`
+                : thread?.myRole === 'giver'
+                ? `هدية لـ ${thread.partnerName}`
+                : 'Secret Santa 🎁'}
+            </div>
+            {thread && (
+              <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
+                {thread.groupName} •{' '}
+                {mode === 'admin'
+                  ? 'تشارك الآن باسم: Santa Claus 🎅'
+                  : thread.myRole === 'giver'
+                  ? 'رسائلك تظهر له باسم: Secret Santa'
+                  : 'رسائل السيكرت سانتا مخفية باسم: Secret Santa'}
+              </div>
+            )}
+          </div>
         </div>
 
         {mode === 'admin' && thread?.isSelfReceiver && onToggleReveal && (

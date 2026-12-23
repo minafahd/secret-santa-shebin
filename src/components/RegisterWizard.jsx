@@ -5,9 +5,22 @@ import WishlistEditor from './WishlistEditor';
 
 const STEPS = ['البيانات الأساسية', 'البيانات الشخصية', 'قائمة الأمنيات', 'مراجعة وتأكيد'];
 
-export default function RegisterWizard({ initialMode = 'register', appInfo, onSuccess }) {
-  const [authMode, setAuthMode] = useState(initialMode); // 'register' | 'login'
-  const [step, setStep] = useState(0);
+export default function RegisterWizard({
+  initialMode = 'register',
+  appInfo,
+  navState,
+  pushNav,
+  popNavOrReplace,
+  onSuccess,
+}) {
+  const [localAuthMode, setLocalAuthMode] = useState(initialMode); // 'register' | 'login'
+  const [localStep, setLocalStep] = useState(0);
+  const authMode = navState?.authMode ?? localAuthMode;
+  const step = navState?.registerStep ?? localStep;
+  const setAuthMode = (nextMode) => {
+    setLocalAuthMode(nextMode);
+    if (pushNav) pushNav({ authMode: nextMode, registerStep: 0 });
+  };
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
@@ -50,12 +63,18 @@ export default function RegisterWizard({ initialMode = 'register', appInfo, onSu
       setError(err);
       return;
     }
-    setStep((s) => Math.min(3, s + 1));
+    const next = Math.min(3, step + 1);
+    setLocalStep(next);
+    if (pushNav) pushNav({ registerStep: next });
   };
 
   const prevStep = () => {
     setError('');
-    setStep((s) => Math.max(0, s - 1));
+    const prev = Math.max(0, step - 1);
+    setLocalStep(prev);
+    if (popNavOrReplace) {
+      popNavOrReplace((s) => s.registerStep === step && step > 0, { registerStep: prev });
+    }
   };
 
   const handleRegister = async (e) => {

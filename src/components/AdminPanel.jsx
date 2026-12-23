@@ -23,8 +23,20 @@ import { apiRequest, formatAge, formatGender, formatTime, normalizeArabicSearch,
 import SantaChatModerator from './SantaChatModerator';
 import SearchInput from './SearchInput';
 
-export default function AdminPanel({ currentUser, navIntent }) {
-  const [subtab, setSubtab] = useState('users'); // 'users' | 'groups' | 'chats'
+export default function AdminPanel({
+  currentUser,
+  navIntent,
+  navState,
+  pushNav,
+  replaceNav,
+  popNavOrReplace,
+}) {
+  const [localSubtab, setLocalSubtab] = useState('users'); // 'users' | 'groups' | 'chats'
+  const subtab = navState?.adminSubtab ?? localSubtab;
+  const setSubtab = (nextSubtab) => {
+    setLocalSubtab(nextSubtab);
+    if (pushNav) pushNav({ adminSubtab: nextSubtab, adminModal: null, adminDmUserId: null });
+  };
   const [users, setUsers] = useState([]);
   const [groups, setGroups] = useState([]);
   const [adminThreadsCountUnused] = useState(0);
@@ -111,10 +123,11 @@ export default function AdminPanel({ currentUser, navIntent }) {
   useEffect(() => {
     if (!navIntent) return;
     if (navIntent.open === 'admin_dm' && navIntent.userId) {
-      setSubtab('users');
+      setLocalSubtab('users');
       apiRequest(`/admin/users/${navIntent.userId}/messages`)
         .then((res) => {
           if (res.user) {
+            setConfirmClearDm(false);
             setDmTargetUser(res.user);
             setDmMessages(res.messages || []);
             setDmText('');
@@ -122,9 +135,24 @@ export default function AdminPanel({ currentUser, navIntent }) {
         })
         .catch(() => {});
     } else if (navIntent.open === 'santa_chat') {
-      setSubtab('chats');
+      setLocalSubtab('chats');
     }
   }, [navIntent?.seq]);
+
+  useEffect(() => {
+    if (!navState) return;
+    if (navState.adminModal !== 'dm' && dmTargetUser) {
+      setConfirmClearDm(false);
+      setDmTargetUser(null);
+    }
+    if (navState.adminModal !== 'delete' && deletePreview) {
+      setDeletePreview(null);
+    }
+    if (navState.adminModal !== 'resetPw' && resetPwTarget) {
+      setResetPwTarget(null);
+      setResetPwValue('');
+    }
+  }, [navState?.adminModal]);
 
   useEffect(() => {
     const unsub = subscribeAppEvents({
@@ -174,12 +202,20 @@ export default function AdminPanel({ currentUser, navIntent }) {
     }
   };
 
+  const closeDeleteModal = () => {
+    setDeletePreview(null);
+    if (popNavOrReplace) {
+      popNavOrReplace((s) => s.adminModal === 'delete', { adminModal: null });
+    }
+  };
+
   const requestDeleteUser = async (userId) => {
     setError('');
     setDeleteLoading(true);
     try {
       const preview = await apiRequest(`/admin/users/${userId}/delete-preview`);
       setDeletePreview(preview);
+      if (pushNav) pushNav({ adminModal: 'delete' });
     } catch (err) {
       setError(err.message);
     } finally {
@@ -194,7 +230,7 @@ export default function AdminPanel({ currentUser, navIntent }) {
     try {
       const res = await apiRequest(`/admin/users/${deletePreview.user.id}`, { method: 'DELETE' });
       const hadReassign = (res.circleImpacts || []).some((c) => c.type === 'reassign');
-      setDeletePreview(null);
+      closeDeleteModal();
       await loadAll();
       showSuccess(
         hadReassign
@@ -208,11 +244,20 @@ export default function AdminPanel({ currentUser, navIntent }) {
     }
   };
 
+  const closeDmModal = () => {
+    setConfirmClearDm(false);
+    setDmTargetUser(null);
+    if (popNavOrReplace) {
+      popNavOrReplace((s) => s.adminModal === 'dm', { adminModal: null, adminDmUserId: null });
+    }
+  };
+
   const openPreApprovalChat = async (user) => {
     setError('');
     setConfirmClearDm(false);
     setDmTargetUser(user);
     setDmText('');
+    if (pushNav) pushNav({ adminModal: 'dm', adminDmUserId: user.id });
     try {
       const res = await apiRequest(`/admin/users/${user.id}/messages`);
       setDmMessages(res.messages || []);
@@ -261,10 +306,19 @@ export default function AdminPanel({ currentUser, navIntent }) {
     }
   };
 
+  const closeResetPasswordModal = () => {
+    setResetPwTarget(null);
+    setResetPwValue('');
+    if (popNavOrReplace) {
+      popNavOrReplace((s) => s.adminModal === 'resetPw', { adminModal: null });
+    }
+  };
+
   const openResetPassword = (user) => {
     setError('');
     setResetPwTarget(user);
     setResetPwValue('');
+    if (pushNav) pushNav({ adminModal: 'resetPw' });
   };
 
   const generateRandomPin = () => {
@@ -282,8 +336,7 @@ export default function AdminPanel({ currentUser, navIntent }) {
         method: 'POST',
         body: { new_password: resetPwValue },
       });
-      setResetPwTarget(null);
-      setResetPwValue('');
+      closeResetPasswordModal();
       showSuccess(res.message);
     } catch (err) {
       setError(err.message);
@@ -1062,7 +1115,15 @@ export default function AdminPanel({ currentUser, navIntent }) {
       )}
 
       {/* TAB 3: SANTA CLAUS CHAT MODERATOR */}
-      {subtab === 'chats' && <SantaChatModerator navIntent={navIntent} />}
+      {subtab === 'chats' && (
+        <SantaChatModerator
+          navIntent={navIntent}
+          navState={navState}
+          pushNav={pushNav}
+          replaceNav={replaceNav}
+          popNavOrReplace={popNavOrReplace}
+        />
+      )}
 
       {/* TAB 4: BROADCAST / GROUP NOTIFICATIONS */}
       {subtab === 'broadcast' && (
@@ -1222,7 +1283,7 @@ export default function AdminPanel({ currentUser, navIntent }) {
 
       {/* Delete User Confirmation Modal */}
       {deletePreview && (
-        <div className="modal-backdrop" onClick={() => !deleteLoading && setDeletePreview(null)}>
+        <div className="modal-backdrop" onClick={() => !deleteLoading && closeDeleteModal()}>
           <div className="modal-card" onClick={(e) => e.stopPropagation()}>
             <h3 style={{ marginTop: 0, color: 'var(--crimson-dark)', display: 'flex', alignItems: 'center', gap: 8 }}>
               <Trash2 size={20} />
@@ -1279,7 +1340,7 @@ export default function AdminPanel({ currentUser, navIntent }) {
                 type="button"
                 className="btn btn-outline"
                 disabled={deleteLoading}
-                onClick={() => setDeletePreview(null)}
+                onClick={closeDeleteModal}
               >
                 إلغاء
               </button>
@@ -1299,7 +1360,7 @@ export default function AdminPanel({ currentUser, navIntent }) {
 
       {/* Admin Reset Password Modal */}
       {resetPwTarget && (
-        <div className="modal-backdrop" onClick={() => !resetPwSaving && setResetPwTarget(null)}>
+        <div className="modal-backdrop" onClick={() => !resetPwSaving && closeResetPasswordModal()}>
           <div className="modal-card" onClick={(e) => e.stopPropagation()}>
             <h3 style={{ marginTop: 0, display: 'flex', alignItems: 'center', gap: 8 }}>
               <KeyRound size={20} color="#c81e32" />
@@ -1338,7 +1399,7 @@ export default function AdminPanel({ currentUser, navIntent }) {
                   type="button"
                   className="btn btn-outline"
                   disabled={resetPwSaving}
-                  onClick={() => setResetPwTarget(null)}
+                  onClick={closeResetPasswordModal}
                 >
                   إلغاء
                 </button>
@@ -1358,7 +1419,7 @@ export default function AdminPanel({ currentUser, navIntent }) {
 
       {/* Admin Direct Message / Pre-Approval Chat Modal */}
       {dmTargetUser && (
-        <div className="modal-backdrop" onClick={() => !dmSending && setDmTargetUser(null)}>
+        <div className="modal-backdrop" onClick={() => !dmSending && !dmClearing && closeDmModal()}>
           <div className="modal-card" style={{ maxWidth: 560 }} onClick={(e) => e.stopPropagation()}>
             <h3 style={{ marginTop: 0, display: 'flex', alignItems: 'center', gap: 8 }}>
               <MessageCircle size={20} color="#c81e32" />
@@ -1482,10 +1543,7 @@ export default function AdminPanel({ currentUser, navIntent }) {
                 type="button"
                 className="btn btn-outline btn-sm"
                 disabled={dmSending || dmClearing}
-                onClick={() => {
-                  setConfirmClearDm(false);
-                  setDmTargetUser(null);
-                }}
+                onClick={closeDmModal}
               >
                 إغلاق
               </button>

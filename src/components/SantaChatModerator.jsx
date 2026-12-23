@@ -4,14 +4,27 @@ import { apiRequest, formatTime, normalizeArabicSearch, subscribeChatStream } fr
 import ChatRoom from './ChatRoom';
 import SearchInput from './SearchInput';
 
-export default function SantaChatModerator({ navIntent }) {
+export default function SantaChatModerator({
+  navIntent,
+  navState,
+  pushNav,
+  replaceNav,
+  popNavOrReplace,
+}) {
   const [threads, setThreads] = useState([]);
   const [groups, setGroups] = useState([]);
-  const [selectedThreadId, setSelectedThreadId] = useState(null);
+  const [localThreadId, setLocalThreadId] = useState(null);
   const [revealedIds, setRevealedIds] = useState([]);
   const [groupFilter, setGroupFilter] = useState('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [error, setError] = useState('');
+
+  const selectedThreadId = navState?.santaThreadId ?? localThreadId;
+  const selectThread = (nextId, push = true) => {
+    setLocalThreadId(nextId);
+    if (push && pushNav) pushNav({ santaThreadId: nextId });
+    else if (!push && replaceNav) replaceNav({ santaThreadId: nextId });
+  };
 
   const loadChats = async () => {
     try {
@@ -19,8 +32,9 @@ export default function SantaChatModerator({ navIntent }) {
       setThreads(res.threads || []);
       setGroups(res.groups || []);
       setError('');
-      if (res.threads?.length > 0) {
-        setSelectedThreadId((prev) => prev || (navIntent?.threadId ? navIntent.threadId : res.threads[0].assignmentId));
+      if (res.threads?.length > 0 && !selectedThreadId) {
+        const initialId = navIntent?.threadId ? navIntent.threadId : res.threads[0].assignmentId;
+        selectThread(initialId, false);
       }
     } catch (err) {
       setError(err.message);
@@ -33,7 +47,7 @@ export default function SantaChatModerator({ navIntent }) {
 
   useEffect(() => {
     if (navIntent?.open === 'santa_chat' && navIntent.threadId) {
-      setSelectedThreadId(navIntent.threadId);
+      setLocalThreadId(navIntent.threadId);
       loadChats();
     }
   }, [navIntent?.seq]);
@@ -119,7 +133,7 @@ export default function SantaChatModerator({ navIntent }) {
                 type="button"
                 key={t.assignmentId}
                 className={`thread-item ${selectedThreadId === t.assignmentId ? 'active' : ''}`}
-                onClick={() => setSelectedThreadId(t.assignmentId)}
+                onClick={() => selectThread(t.assignmentId, true)}
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
                   <span className="badge badge-approved" style={{ fontSize: '0.72rem' }}>
@@ -158,6 +172,11 @@ export default function SantaChatModerator({ navIntent }) {
           mode="admin"
           revealOwnSanta={selectedThread ? revealedIds.includes(selectedThread.assignmentId) : false}
           onToggleReveal={() => selectedThread && toggleRevealThread(selectedThread.assignmentId)}
+          onBack={
+            (navState?.__depth || 0) > 0 && popNavOrReplace
+              ? () => popNavOrReplace((s) => (s.__depth || 0) > 0, {})
+              : undefined
+          }
           onMessageSent={loadChats}
         />
       </div>
