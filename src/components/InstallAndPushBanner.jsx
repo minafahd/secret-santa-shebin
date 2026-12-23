@@ -197,9 +197,9 @@ export default function InstallAndPushBanner({
                 <div className="card-soft" style={{ background: '#fff', marginBottom: 10, padding: 12 }}>
                   <strong>🤖 للأندرويد والآيفون:</strong>
                   <div style={{ color: 'var(--text-muted)', marginTop: 4 }}>
-                    • <strong>أندرويد (Chrome):</strong> اضغط قائمة <strong>⋮</strong> بالأعلى ➔{' '}
+                    • <strong>أندرويد (Chrome):</strong> اضغط قائمة <strong>⋮</strong> بالأعلى ←{' '}
                     <strong>تثبيت التطبيق / إضافة إلى الشاشة الرئيسية</strong>.
-                    <br />• <strong>آيفون (Safari):</strong> اضغط زر المشاركة <strong>⬆️</strong> بالأسفل ➔{' '}
+                    <br />• <strong>آيفون (Safari):</strong> اضغط زر المشاركة <strong>⬆️</strong> بالأسفل ←{' '}
                     <strong>إضافة إلى الشاشة الرئيسية (Add to Home Screen)</strong>.
                   </div>
                 </div>

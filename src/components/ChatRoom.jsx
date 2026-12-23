@@ -116,7 +116,7 @@ export default function ChatRoom({
           <div style={{ minWidth: 0 }}>
             <div style={{ fontWeight: 800, fontSize: '1rem' }}>
               {mode === 'admin' && thread
-                ? `${thread.giverName} ➔ ${thread.receiverName}`
+                ? `${thread.giverName} ← ${thread.receiverName}`
                 : thread?.myRole === 'giver'
                 ? `هدية لـ ${thread.partnerName}`
                 : 'Secret Santa 🎁'}

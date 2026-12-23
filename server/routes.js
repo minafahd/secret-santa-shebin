@@ -1,4 +1,5 @@
 const express = require('express');
+const ExcelJS = require('exceljs');
 const {
   db,
   hashPassword,
@@ -21,6 +22,12 @@ const {
   generateCircle,
   swapCircleMembers,
   swapReceivers,
+  applyCircleRing,
+  syncCircleOrderOnMemberUpdate,
+  createCircleBackup,
+  listCircleBackups,
+  restoreCircleBackup,
+  deleteCircleBackup,
   getGroupCircle,
 } = require('./circle');
 const { getPublicVapidKey, sendPushToUsers } = require('./push');
@@ -982,10 +989,12 @@ function hydrateGroup(group) {
     .all(group.id);
 
   const circle = getGroupCircle(group.id);
+  const backups = listCircleBackups(group.id);
   return {
     ...group,
     members,
     circle,
+    backups,
   };
 }
 
@@ -1100,16 +1109,43 @@ router.put('/admin/groups/:id', requireAuth, requireAdmin, (req, res) => {
         throw new Error('لا يمكن تغيير أعضاء مجموعة منشورة؛ قم بإلغاء النشر أولاً');
       }
       ensureUniqueGroupMembership(memberIds, groupId);
+
+      const currentMemberIds = db
+        .prepare('SELECT user_id FROM group_members WHERE group_id = ?')
+        .all(groupId)
+        .map((r) => Number(r.user_id));
+
+      const checkApproved = db.prepare("SELECT id FROM users WHERE id = ? AND status = 'approved'");
+      const validOrderedIds = [];
+      const seenIds = new Set();
+      for (const uid of memberIds) {
+        const numId = Number(uid);
+        if (!numId || seenIds.has(numId)) continue;
+        if (checkApproved.get(numId)) {
+          seenIds.add(numId);
+          validOrderedIds.push(numId);
+        }
+      }
+
+      const membersChanged =
+        currentMemberIds.length !== validOrderedIds.length ||
+        currentMemberIds.some((id) => !seenIds.has(id));
+
+      const existingCircle = getGroupCircle(groupId);
+      if (membersChanged && existingCircle.length >= 2) {
+        createCircleBackup(groupId, 'نسخة تلقائية قبل تعديل الأعضاء', req.user.id);
+      }
+
       db.prepare('DELETE FROM group_members WHERE group_id = ?').run(groupId);
-      db.prepare('DELETE FROM circle_assignments WHERE group_id = ?').run(groupId);
       const insertMember = db.prepare(
         'INSERT OR IGNORE INTO group_members (group_id, user_id) VALUES (?, ?)'
       );
-      const checkApproved = db.prepare("SELECT id FROM users WHERE id = ? AND status = 'approved'");
-      for (const uid of memberIds) {
-        if (checkApproved.get(Number(uid))) {
-          insertMember.run(groupId, Number(uid));
-        }
+      for (const numId of validOrderedIds) {
+        insertMember.run(groupId, numId);
+      }
+
+      if (existingCircle.length >= 2) {
+        syncCircleOrderOnMemberUpdate(groupId, validOrderedIds);
       }
     }
 
@@ -1140,9 +1176,359 @@ router.post('/admin/groups/:id/circle/generate', requireAuth, requireAdmin, (req
   }
 
   try {
+    if (getGroupCircle(groupId).length >= 2) {
+      createCircleBackup(groupId, 'نسخة تلقائية قبل إعادة التوزيع العشوائي', req.user.id);
+    }
     generateCircle(groupId);
     const updated = db.prepare('SELECT * FROM groups WHERE id = ?').get(groupId);
     res.json({ group: hydrateGroup(updated) });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// Circle Backups & Restore
+router.post('/admin/groups/:id/circle/backups', requireAuth, requireAdmin, (req, res) => {
+  const groupId = Number(req.params.id);
+  const group = db.prepare('SELECT * FROM groups WHERE id = ?').get(groupId);
+  if (!group) return res.status(404).json({ error: 'المجموعة غير موجودة' });
+
+  const { label } = req.body || {};
+  try {
+    const backup = createCircleBackup(groupId, label, req.user.id);
+    const updated = db.prepare('SELECT * FROM groups WHERE id = ?').get(groupId);
+    res.status(201).json({ backup, group: hydrateGroup(updated) });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+router.post('/admin/groups/:id/circle/backups/:backupId/restore', requireAuth, requireAdmin, (req, res) => {
+  const groupId = Number(req.params.id);
+  const backupId = Number(req.params.backupId);
+  try {
+    const { skippedUsers } = restoreCircleBackup(groupId, backupId, req.user.id);
+    const updated = db.prepare('SELECT * FROM groups WHERE id = ?').get(groupId);
+    res.json({ group: hydrateGroup(updated), skippedUsers });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+router.delete('/admin/groups/:id/circle/backups/:backupId', requireAuth, requireAdmin, (req, res) => {
+  const groupId = Number(req.params.id);
+  const backupId = Number(req.params.backupId);
+  const group = db.prepare('SELECT * FROM groups WHERE id = ?').get(groupId);
+  if (!group) return res.status(404).json({ error: 'المجموعة غير موجودة' });
+
+  deleteCircleBackup(groupId, backupId);
+  const updated = db.prepare('SELECT * FROM groups WHERE id = ?').get(groupId);
+  res.json({ ok: true, group: hydrateGroup(updated) });
+});
+
+function normalizeArabicText(str) {
+  return String(str || '')
+    .toLowerCase()
+    .trim()
+    .replace(/\s+/g, ' ')
+    .replace(/[\u064B-\u065F\u0670]/g, '')
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/ى/g, 'ي')
+    .replace(/ة/g, 'ه');
+}
+
+function cellToString(cell) {
+  const v = cell?.value;
+  if (v === null || v === undefined) return '';
+  if (typeof v === 'object') {
+    if (v.result !== undefined) return String(v.result ?? '').trim();
+    if (Array.isArray(v.richText)) return v.richText.map((r) => r.text || '').join('').trim();
+    if (v.text !== undefined) return String(v.text || '').trim();
+  }
+  return String(v).trim();
+}
+
+function parseCsvRows(text) {
+  const clean = String(text || '').replace(/^\uFEFF/, '');
+  const lines = clean.split(/\r?\n/).filter((l) => l.trim().length > 0);
+  if (lines.length === 0) return [];
+  const firstLine = lines[0];
+  const delim = firstLine.includes(';') && !firstLine.includes(',') ? ';' : ',';
+  return lines.map((line) => {
+    const cells = [];
+    let cur = '';
+    let inQuotes = false;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (ch === '"') {
+        if (inQuotes && line[i + 1] === '"') {
+          cur += '"';
+          i++;
+        } else {
+          inQuotes = !inQuotes;
+        }
+      } else if (ch === delim && !inQuotes) {
+        cells.push(cur.trim());
+        cur = '';
+      } else {
+        cur += ch;
+      }
+    }
+    cells.push(cur.trim());
+    return cells;
+  });
+}
+
+// Excel Export: each row gives to the next row, last row gives to first row
+router.get('/admin/groups/:id/circle/export', requireAuth, requireAdmin, async (req, res) => {
+  const groupId = Number(req.params.id);
+  const group = db.prepare('SELECT * FROM groups WHERE id = ?').get(groupId);
+  if (!group) return res.status(404).json({ error: 'المجموعة غير موجودة' });
+
+  const circle = getGroupCircle(groupId);
+  if (circle.length === 0) {
+    return res.status(400).json({ error: 'لا يوجد سيركل لهذه المجموعة بعد للتصدير' });
+  }
+
+  try {
+    const workbook = new ExcelJS.Workbook();
+    workbook.creator = 'Secret Santa — شباب شبين الكوم';
+    workbook.created = new Date();
+
+    const sheet = workbook.addWorksheet('السيركل', {
+      views: [{ rightToLeft: true }],
+    });
+
+    sheet.columns = [
+      { header: 'الترتيب', key: 'order', width: 10 },
+      { header: 'الاسم', key: 'name', width: 28 },
+      { header: 'رقم التليفون', key: 'phone', width: 18 },
+      { header: 'هيجيب هدية لـ (تلقائي حسب الترتيب)', key: 'gives_to', width: 32 },
+    ];
+
+    const headerRow = sheet.getRow(1);
+    headerRow.height = 26;
+    headerRow.eachCell((cell) => {
+      cell.font = { bold: true, color: { argb: 'FFFFFFFF' }, size: 12 };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F3A29' } };
+      cell.alignment = { vertical: 'middle', horizontal: 'center' };
+    });
+
+    circle.forEach((c, idx) => {
+      const next = circle[(idx + 1) % circle.length];
+      const row = sheet.addRow({
+        order: idx + 1,
+        name: c.giver_name,
+        phone: String(c.giver_phone || ''),
+        gives_to: idx === circle.length - 1 ? `${next.giver_name} (أول واحد في الشيت)` : next.giver_name,
+      });
+      row.getCell('order').alignment = { horizontal: 'center', vertical: 'middle' };
+      row.getCell('phone').numFmt = '@';
+      row.getCell('phone').alignment = { horizontal: 'center', vertical: 'middle' };
+      row.getCell('name').alignment = { horizontal: 'right', vertical: 'middle' };
+      row.getCell('gives_to').alignment = { horizontal: 'right', vertical: 'middle' };
+    });
+
+    const guideSheet = workbook.addWorksheet('تعليمات', {
+      views: [{ rightToLeft: true }],
+    });
+    guideSheet.columns = [{ header: 'طريقة استخدام شيت السيركل', key: 'note', width: 78 }];
+    guideSheet.getRow(1).font = { bold: true, size: 13 };
+    guideSheet.addRow({ note: `المجموعة: ${group.name}` });
+    guideSheet.addRow({ note: '1) كل شخص في الصف يجيب هدية للشخص الموجود في الصف الذي يليه مباشرة.' });
+    guideSheet.addRow({ note: '2) آخر شخص في الشيت يجيب هدية لأول شخص في الشيت.' });
+    guideSheet.addRow({ note: '3) يمكنك تعديل ترتيب الصفوف أو إضافة/حذف أشخاص ثم استيراد الملف مرة أخرى، وسيتم تحديث السيركل بنفس الترتيب!' });
+    guideSheet.addRow({ note: '4) عمود "هيجيب هدية لـ" للعرض فقط ويُحسب تلقائياً عند الاستيراد حسب ترتيب الصفوف.' });
+
+    const buffer = await workbook.xlsx.writeBuffer();
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    );
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="secret-santa-circle-${groupId}.xlsx"`
+    );
+    res.send(Buffer.from(buffer));
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Excel / CSV Import: row i gives to row i+1, last row gives to first row
+router.post('/admin/groups/:id/circle/import', requireAuth, requireAdmin, async (req, res) => {
+  const groupId = Number(req.params.id);
+  const group = db.prepare('SELECT * FROM groups WHERE id = ?').get(groupId);
+  if (!group) return res.status(404).json({ error: 'المجموعة غير موجودة' });
+  if (group.status === 'published') {
+    return res.status(400).json({ error: 'المجموعة منشورة بالفعل؛ قم بإلغاء النشر أولاً قبل استيراد السيركل' });
+  }
+
+  const { fileBase64, fileName } = req.body || {};
+  if (!fileBase64 || typeof fileBase64 !== 'string') {
+    return res.status(400).json({ error: 'يرجى اختيار ملف إكسل (.xlsx أو .csv) صحيح' });
+  }
+
+  const base64Body = fileBase64.includes(',') ? fileBase64.split(',').pop() : fileBase64;
+  const buf = Buffer.from(base64Body, 'base64');
+  const lowerName = String(fileName || '').toLowerCase();
+
+  let rawRows = [];
+  try {
+    if (lowerName.endsWith('.csv')) {
+      rawRows = parseCsvRows(buf.toString('utf8'));
+    } else {
+      const workbook = new ExcelJS.Workbook();
+      await workbook.xlsx.load(buf);
+      const sheet = workbook.worksheets[0];
+      if (!sheet) {
+        return res.status(400).json({ error: 'ملف الإكسل فارغ' });
+      }
+      sheet.eachRow({ includeEmpty: false }, (row) => {
+        const vals = [];
+        for (let c = 1; c <= Math.max(row.cellCount, 4); c++) {
+          vals.push(cellToString(row.getCell(c)));
+        }
+        if (vals.some((v) => v !== '')) {
+          rawRows.push(vals);
+        }
+      });
+    }
+  } catch (err) {
+    return res.status(400).json({ error: `تعذر قراءة الملف: ${err.message}` });
+  }
+
+  if (rawRows.length === 0) {
+    return res.status(400).json({ error: 'الشيت لا يحتوي على أي صفوف' });
+  }
+
+  // Detect headers on first row
+  const firstRowNorm = rawRows[0].map((c) => normalizeArabicText(c));
+  const findCol = (keywords) =>
+    firstRowNorm.findIndex(
+      (cell) =>
+        cell &&
+        !cell.includes('هيجيب') &&
+        !cell.includes('gives') &&
+        keywords.some((kw) => cell === kw || cell.includes(kw))
+    );
+
+  let nameCol = findCol(['الاسم', 'اسم', 'name', 'المهدي']);
+  let phoneCol = findCol(['رقم التليفون', 'التليفون', 'الموبايل', 'تليفون', 'موبايل', 'phone', 'mobile']);
+  const hasHeader = nameCol !== -1 || phoneCol !== -1 || firstRowNorm.includes('الترتيب');
+  const dataRows = hasHeader ? rawRows.slice(1) : rawRows;
+
+  // Build approved user lookup maps
+  const approvedUsers = db
+    .prepare("SELECT id, name, phone FROM users WHERE status = 'approved'")
+    .all();
+
+  const byPhone = new Map();
+  const byName = new Map();
+  for (const u of approvedUsers) {
+    const p = normalizePhone(u.phone);
+    if (p) byPhone.set(p, u);
+    const nKey = normalizeArabicText(u.name);
+    if (nKey) {
+      if (!byName.has(nKey)) byName.set(nKey, []);
+      byName.get(nKey).push(u);
+    }
+  }
+
+  const orderedUserIds = [];
+  const seenUserIds = new Set();
+
+  for (let i = 0; i < dataRows.length; i++) {
+    const row = dataRows[i];
+    const rowNum = hasHeader ? i + 2 : i + 1;
+    let rawName = nameCol >= 0 ? String(row[nameCol] || '').trim() : '';
+    let rawPhone = phoneCol >= 0 ? String(row[phoneCol] || '').trim() : '';
+
+    // Flexible fallback if sheet has no explicit name/phone headers
+    if (nameCol === -1 && phoneCol === -1) {
+      for (const cell of row) {
+        const cleanCell = String(cell || '').trim();
+        if (!cleanCell) continue;
+        const digits = normalizePhone(cleanCell);
+        if (!rawPhone && digits.length >= 9 && /^\+?\d[\d\s-]+$/.test(cleanCell)) {
+          rawPhone = cleanCell;
+        } else if (!rawName && !/^\d+$/.test(cleanCell)) {
+          rawName = cleanCell;
+        }
+      }
+    }
+
+    if (!rawName && !rawPhone) continue;
+
+    let matchedUser = null;
+    if (rawPhone) {
+      let normP = normalizePhone(rawPhone);
+      matchedUser = byPhone.get(normP) || null;
+      if (!matchedUser && normP.length === 10 && normP.startsWith('1')) {
+        matchedUser = byPhone.get(`0${normP}`) || null;
+      }
+    }
+
+    if (!matchedUser && rawName) {
+      const nameCandidates = byName.get(normalizeArabicText(rawName)) || [];
+      if (nameCandidates.length === 1) {
+        matchedUser = nameCandidates[0];
+      } else if (nameCandidates.length > 1) {
+        return res.status(400).json({
+          error: `يوجد أكثر من عضو بنفس الاسم "${rawName}" في الصف ${rowNum} — برجاء كتابة رقم التليفون للتمييز`,
+        });
+      }
+    }
+
+    if (!matchedUser) {
+      return res.status(400).json({
+        error: `الصف ${rowNum}: لم يتم العثور على عضو معتمد مطابق (${rawName || rawPhone})`,
+      });
+    }
+
+    if (seenUserIds.has(matchedUser.id)) {
+      return res.status(400).json({
+        error: `الصف ${rowNum}: العضو "${matchedUser.name}" مكرر في الشيت — لا يمكن تكرار نفس الشخص`,
+      });
+    }
+
+    seenUserIds.add(matchedUser.id);
+    orderedUserIds.push(matchedUser.id);
+  }
+
+  if (orderedUserIds.length < 2) {
+    return res.status(400).json({ error: 'يجب أن يحتوي الشيت على شخصين معتمدين على الأقل لعمل السيركل' });
+  }
+
+  try {
+    ensureUniqueGroupMembership(orderedUserIds, groupId);
+  } catch (err) {
+    return res.status(400).json({ error: err.message });
+  }
+
+  try {
+    if (getGroupCircle(groupId).length >= 2) {
+      createCircleBackup(groupId, 'نسخة تلقائية قبل استيراد شيت إكسل', req.user.id);
+    }
+
+    db.exec('BEGIN');
+    try {
+      db.prepare('DELETE FROM group_members WHERE group_id = ?').run(groupId);
+      const insertMember = db.prepare(
+        'INSERT OR IGNORE INTO group_members (group_id, user_id) VALUES (?, ?)'
+      );
+      for (const uid of orderedUserIds) {
+        insertMember.run(groupId, uid);
+      }
+      applyCircleRing(groupId, orderedUserIds);
+      db.exec('COMMIT');
+    } catch (innerErr) {
+      db.exec('ROLLBACK');
+      throw innerErr;
+    }
+
+    const updated = db.prepare('SELECT * FROM groups WHERE id = ?').get(groupId);
+    res.json({ group: hydrateGroup(updated), importedCount: orderedUserIds.length });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }

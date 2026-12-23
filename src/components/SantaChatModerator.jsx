@@ -146,10 +146,10 @@ export default function SantaChatModerator({
                 <div style={{ fontWeight: 800, fontSize: '0.92rem' }}>
                   {t.isSelfReceiver && !t.revealed ? (
                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                      <EyeOff size={14} color="#c81e32" /> هديتك إنت ➔ {t.receiverName}
+                      <EyeOff size={14} color="#c81e32" /> هديتك إنت ← {t.receiverName}
                     </span>
                   ) : (
-                    `${t.giverName} ➔ ${t.receiverName}`
+                    `${t.giverName} ← ${t.receiverName}`
                   )}
                 </div>
                 {t.lastMessage && (

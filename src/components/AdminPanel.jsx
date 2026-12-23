@@ -18,8 +18,21 @@ import {
   KeyRound,
   Dices,
   MessageCircle,
+  Download,
+  Upload,
+  Save,
+  History,
+  RotateCcw,
 } from 'lucide-react';
-import { apiRequest, formatAge, formatGender, formatTime, normalizeArabicSearch, subscribeAppEvents } from '../api';
+import {
+  apiRequest,
+  formatAge,
+  formatGender,
+  formatTime,
+  getToken,
+  normalizeArabicSearch,
+  subscribeAppEvents,
+} from '../api';
 import SantaChatModerator from './SantaChatModerator';
 import SearchInput from './SearchInput';
 
@@ -95,6 +108,10 @@ export default function AdminPanel({
 
   // Swap selection per group: { [groupId]: [userIdA, userIdB] }
   const [swapSelection, setSwapSelection] = useState({});
+  const [confirmRegenGroupId, setConfirmRegenGroupId] = useState(null);
+  const [openBackupsGroupId, setOpenBackupsGroupId] = useState(null);
+  const [busyGroupId, setBusyGroupId] = useState(null);
+  const excelInputRefs = useRef({});
 
   const inviteUrl = `${window.location.origin}/?join=1`;
 
@@ -429,12 +446,15 @@ export default function AdminPanel({
 
   const startEditGroup = (g) => {
     setEditingGroupId(g.id);
+    const circleIds = (g.circle || []).map((c) => c.giver_id);
+    const circleSet = new Set(circleIds);
+    const remainingIds = g.members.map((m) => m.id).filter((id) => !circleSet.has(id));
     setNewGroup({
       name: g.name,
       description: g.description || '',
       budget: g.budget || '',
       event_date: g.event_date || '',
-      memberIds: g.members.map((m) => m.id),
+      memberIds: [...circleIds, ...remainingIds],
     });
   };
 
@@ -453,11 +473,120 @@ export default function AdminPanel({
     setError('');
     try {
       await apiRequest(`/admin/groups/${gid}/circle/generate`, { method: 'POST' });
+      setConfirmRegenGroupId(null);
       setSwapSelection((prev) => ({ ...prev, [gid]: [] }));
       await loadAll();
       showSuccess('تم توليد السيركل بنجاح! تقدر تبدّل بين أي شخصين أو تضغط نشر.');
     } catch (err) {
       setError(err.message);
+    }
+  };
+
+  const handleCreateBackup = async (g) => {
+    setError('');
+    setBusyGroupId(g.id);
+    try {
+      await apiRequest(`/admin/groups/${g.id}/circle/backups`, {
+        method: 'POST',
+        body: { label: `نسخة محفوظة (${g.circle.length} عضو)` },
+      });
+      setOpenBackupsGroupId(g.id);
+      await loadAll();
+      showSuccess(`تم حفظ نسخة احتياطية لسيركل "${g.name}" بنجاح 💾`);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusyGroupId(null);
+    }
+  };
+
+  const handleRestoreBackup = async (g, backupId) => {
+    setError('');
+    setBusyGroupId(g.id);
+    try {
+      const res = await apiRequest(`/admin/groups/${g.id}/circle/backups/${backupId}/restore`, {
+        method: 'POST',
+      });
+      setSwapSelection((prev) => ({ ...prev, [g.id]: [] }));
+      await loadAll();
+      const skippedMsg =
+        res.skippedUsers?.length > 0
+          ? ` (تم تخطي أعضاء محذوفين: ${res.skippedUsers.join('، ')})`
+          : '';
+      showSuccess(`تم استرجاع النسخة الاحتياطية لسيركل "${g.name}" بنجاح 🔄${skippedMsg}`);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusyGroupId(null);
+    }
+  };
+
+  const handleDeleteBackup = async (gid, backupId) => {
+    setError('');
+    try {
+      await apiRequest(`/admin/groups/${gid}/circle/backups/${backupId}`, {
+        method: 'DELETE',
+      });
+      await loadAll();
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const handleExportCircleExcel = async (g) => {
+    setError('');
+    setBusyGroupId(g.id);
+    try {
+      const res = await fetch(`/api/admin/groups/${g.id}/circle/export`, {
+        headers: { Authorization: `Bearer ${getToken()}` },
+      });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.error || 'تعذر تصدير ملف الإكسل');
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      const safeName = String(g.name || `group-${g.id}`).replace(/[\\/:*?"<>|]/g, '-');
+      a.download = `سيركل-${safeName}.xlsx`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      showSuccess('تم تحميل شيت الإكسل بنجاح (كل صف يجيب للي بعده، والأخير للأول) 📥');
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusyGroupId(null);
+    }
+  };
+
+  const handleImportCircleExcel = async (g, file) => {
+    if (!file) return;
+    setError('');
+    setBusyGroupId(g.id);
+    try {
+      const fileBase64 = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('تعذر قراءة الملف المختار'));
+        reader.readAsDataURL(file);
+      });
+      const res = await apiRequest(`/admin/groups/${g.id}/circle/import`, {
+        method: 'POST',
+        body: { fileBase64, fileName: file.name },
+      });
+      setSwapSelection((prev) => ({ ...prev, [g.id]: [] }));
+      await loadAll();
+      showSuccess(`تم استيراد السيركل من شيت الإكسل بنجاح (${res.importedCount} عضو) 📊`);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusyGroupId(null);
+      if (excelInputRefs.current[g.id]) {
+        excelInputRefs.current[g.id].value = '';
+      }
     }
   };
 
@@ -857,6 +986,11 @@ export default function AdminPanel({
             <h2 style={{ marginTop: 0 }}>
               {editingGroupId ? 'تعديل المجموعة' : 'إنشاء مجموعة جديدة'}
             </h2>
+            {editingGroupId && groups.find((gr) => gr.id === editingGroupId)?.circle?.length > 0 && (
+              <div className="alert alert-info" style={{ marginBottom: 14 }}>
+                ℹ️ تعديل الأعضاء هنا <strong>يحفظ ترتيب السيركل الحالي</strong> كما هو، وأي أسماء جديدة تُضاف في نهاية السيركل تلقائياً بدون إعادة توزيع عشوائي.
+              </div>
+            )}
             <form onSubmit={handleSaveGroup}>
               <div className="grid-3">
                 <div className="form-group">
@@ -994,22 +1128,118 @@ export default function AdminPanel({
                     </div>
                   </div>
 
-                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
                     {g.status === 'draft' && (
                       <>
                         <button type="button" className="btn btn-outline btn-sm" onClick={() => startEditGroup(g)}>
                           تعديل الأعضاء
                         </button>
+                        {g.circle.length > 0 ? (
+                          confirmRegenGroupId === g.id ? (
+                            <div style={{ display: 'inline-flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                              <span style={{ fontSize: '0.78rem', fontWeight: 700, color: 'var(--crimson-dark)' }}>
+                                توزيع عشوائي جديد؟
+                              </span>
+                              <button
+                                type="button"
+                                className="btn btn-gold btn-sm"
+                                onClick={() => handleGenerateCircle(g.id)}
+                              >
+                                تأكيد
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-outline btn-sm"
+                                onClick={() => setConfirmRegenGroupId(null)}
+                              >
+                                إلغاء
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              className="btn btn-gold btn-sm"
+                              onClick={() => setConfirmRegenGroupId(g.id)}
+                            >
+                              <Shuffle size={15} />
+                              إعادة توزيع عشوائي
+                            </button>
+                          )
+                        ) : (
+                          <button
+                            type="button"
+                            className="btn btn-gold btn-sm"
+                            onClick={() => handleGenerateCircle(g.id)}
+                          >
+                            <Shuffle size={15} />
+                            عمل السيركل
+                          </button>
+                        )}
+                      </>
+                    )}
+
+                    {g.circle.length > 0 && (
+                      <>
                         <button
                           type="button"
-                          className="btn btn-gold btn-sm"
-                          onClick={() => handleGenerateCircle(g.id)}
+                          className="btn btn-outline btn-sm"
+                          disabled={busyGroupId === g.id}
+                          onClick={() => handleCreateBackup(g)}
+                          title="حفظ نسخة احتياطية من ترتيب السيركل الحالي"
                         >
-                          <Shuffle size={15} />
-                          {g.circle.length > 0 ? 'إعادة عمل السيركل' : 'عمل السيركل'}
+                          <Save size={15} />
+                          حفظ نسخة
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-outline btn-sm"
+                          disabled={busyGroupId === g.id}
+                          onClick={() => handleExportCircleExcel(g)}
+                          title="تصدير السيركل كشيت إكسل (كل واحد يجيب للي بعده)"
+                        >
+                          <Download size={15} />
+                          تصدير إكسل
                         </button>
                       </>
                     )}
+
+                    {g.status === 'draft' && (
+                      <>
+                        <input
+                          ref={(el) => {
+                            excelInputRefs.current[g.id] = el;
+                          }}
+                          type="file"
+                          accept=".xlsx,.xls,.csv"
+                          style={{ display: 'none' }}
+                          onChange={(e) => handleImportCircleExcel(g, e.target.files?.[0])}
+                        />
+                        <button
+                          type="button"
+                          className="btn btn-outline btn-sm"
+                          disabled={busyGroupId === g.id}
+                          onClick={() => excelInputRefs.current[g.id]?.click()}
+                          title="استيراد ترتيب السيركل من شيت إكسل"
+                        >
+                          <Upload size={15} />
+                          استيراد إكسل
+                        </button>
+                      </>
+                    )}
+
+                    {(g.backups?.length || 0) > 0 && (
+                      <button
+                        type="button"
+                        className={`btn btn-sm ${openBackupsGroupId === g.id ? 'btn-gold' : 'btn-outline'}`}
+                        onClick={() =>
+                          setOpenBackupsGroupId((prev) => (prev === g.id ? null : g.id))
+                        }
+                      >
+                        <History size={15} />
+                        النسخ الاحتياطية ({g.backups.length})
+                      </button>
+                    )}
+
                     <button
                       type="button"
                       className={`btn btn-sm ${g.status === 'published' ? 'btn-outline' : 'btn-emerald'}`}
@@ -1063,7 +1293,7 @@ export default function AdminPanel({
                           >
                             {c.giver_name}
                           </button>
-                          <span style={{ color: 'var(--crimson)', fontWeight: 900 }}>➔</span>
+                          <span style={{ color: 'var(--crimson)', fontWeight: 900, fontSize: '1.1rem' }}>←</span>
                           {idx === g.circle.length - 1 && (
                             <span className="circle-node" style={{ opacity: 0.75, cursor: 'default' }}>
                               {g.circle[0].giver_name} (نهاية الدائرة)
@@ -1105,6 +1335,75 @@ export default function AdminPanel({
                           ))}
                         </tbody>
                       </table>
+                    </div>
+                  </div>
+                )}
+
+                {openBackupsGroupId === g.id && (g.backups?.length || 0) > 0 && (
+                  <div className="card-soft" style={{ marginTop: 14, background: '#fdfbf5' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, flexWrap: 'wrap', gap: 8 }}>
+                      <strong style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                        <History size={16} color="#c81e32" />
+                        النسخ الاحتياطية المحفوظة ({g.backups.length})
+                      </strong>
+                      {g.status === 'published' && (
+                        <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
+                          لاسترجاع نسخة قديمة، اضغط "إلغاء النشر" أولاً.
+                        </span>
+                      )}
+                    </div>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                      {g.backups.map((b) => (
+                        <div
+                          key={b.id}
+                          style={{
+                            background: '#fff',
+                            border: '1px solid var(--border)',
+                            borderRadius: 12,
+                            padding: '10px 12px',
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            flexWrap: 'wrap',
+                            gap: 10,
+                          }}
+                        >
+                          <div style={{ minWidth: 200, flex: 1 }}>
+                            <div style={{ fontWeight: 700, fontSize: '0.88rem' }}>
+                              {b.label || 'نسخة محفوظة'} •{' '}
+                              <span style={{ color: 'var(--emerald)' }}>{b.memberCount} أعضاء</span>
+                            </div>
+                            <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginTop: 2 }}>
+                              {formatTime(b.created_at)}
+                              {b.created_by_name ? ` • بواسطة ${b.created_by_name}` : ''}
+                            </div>
+                            <div style={{ fontSize: '0.8rem', color: '#444', marginTop: 4, lineHeight: 1.5 }}>
+                              {b.ring.map((r) => r.name).join(' ← ')} ← {b.ring[0]?.name}
+                            </div>
+                          </div>
+                          <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+                            {g.status === 'draft' && (
+                              <button
+                                type="button"
+                                className="btn btn-emerald btn-sm"
+                                disabled={busyGroupId === g.id}
+                                onClick={() => handleRestoreBackup(g, b.id)}
+                              >
+                                <RotateCcw size={14} />
+                                استرجاع
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="btn btn-danger-outline btn-sm"
+                              onClick={() => handleDeleteBackup(g.id, b.id)}
+                              title="حذف النسخة"
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
                     </div>
                   </div>
                 )}
