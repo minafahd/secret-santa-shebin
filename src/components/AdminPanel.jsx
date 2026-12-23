@@ -64,6 +64,8 @@ export default function AdminPanel({ currentUser, navIntent }) {
   const [dmMessages, setDmMessages] = useState([]);
   const [dmText, setDmText] = useState('');
   const [dmSending, setDmSending] = useState(false);
+  const [confirmClearDm, setConfirmClearDm] = useState(false);
+  const [dmClearing, setDmClearing] = useState(false);
   const [pendingSearch, setPendingSearch] = useState('');
   const [userSearch, setUserSearch] = useState('');
   const [groupMemberSearch, setGroupMemberSearch] = useState('');
@@ -208,6 +210,7 @@ export default function AdminPanel({ currentUser, navIntent }) {
 
   const openPreApprovalChat = async (user) => {
     setError('');
+    setConfirmClearDm(false);
     setDmTargetUser(user);
     setDmText('');
     try {
@@ -238,6 +241,23 @@ export default function AdminPanel({ currentUser, navIntent }) {
       setError(err.message);
     } finally {
       setDmSending(false);
+    }
+  };
+
+  const handleClearPreApprovalChat = async () => {
+    if (!dmTargetUser) return;
+    setError('');
+    setDmClearing(true);
+    try {
+      await apiRequest(`/admin/users/${dmTargetUser.id}/messages`, { method: 'DELETE' });
+      setDmMessages([]);
+      setConfirmClearDm(false);
+      await loadAll();
+      showSuccess(`تم مسح الشات مع ${dmTargetUser.name} بنجاح 🗑️`);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setDmClearing(false);
     }
   };
 
@@ -1176,7 +1196,7 @@ export default function AdminPanel({ currentUser, navIntent }) {
                         <span className="badge badge-approved">
                           {a.target_type === 'all' ? 'الجميع' : a.group_name || 'مجموعة'}
                         </span>
-                        <span>بواسطة: {a.sender_name || 'أدمن'}</span>
+                        <span>{a.sender_name || 'إدارة Secret Santa 🎅'}</span>
                         <span>{formatTime(a.created_at)}</span>
                         <button
                           type="button"
@@ -1420,12 +1440,52 @@ export default function AdminPanel({ currentUser, navIntent }) {
               </button>
             </form>
 
-            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+              <div>
+                {dmMessages.length > 0 && (
+                  confirmClearDm ? (
+                    <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                      <span style={{ fontSize: '0.82rem', color: 'var(--crimson-dark)', fontWeight: 700 }}>
+                        متأكد من مسح الشات؟
+                      </span>
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        disabled={dmClearing}
+                        onClick={handleClearPreApprovalChat}
+                      >
+                        <Trash2 size={14} />
+                        {dmClearing ? 'جاري المسح...' : 'تأكيد المسح'}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-outline btn-sm"
+                        disabled={dmClearing}
+                        onClick={() => setConfirmClearDm(false)}
+                      >
+                        إلغاء
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn btn-danger-outline btn-sm"
+                      onClick={() => setConfirmClearDm(true)}
+                    >
+                      <Trash2 size={14} />
+                      مسح الشات
+                    </button>
+                  )
+                )}
+              </div>
               <button
                 type="button"
                 className="btn btn-outline btn-sm"
-                disabled={dmSending}
-                onClick={() => setDmTargetUser(null)}
+                disabled={dmSending || dmClearing}
+                onClick={() => {
+                  setConfirmClearDm(false);
+                  setDmTargetUser(null);
+                }}
               >
                 إغلاق
               </button>

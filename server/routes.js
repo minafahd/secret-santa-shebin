@@ -570,9 +570,7 @@ function formatPreApprovalMessages(rows, viewerType, targetUserName) {
       user_id: m.user_id,
       sender_role: m.sender_role,
       display_sender_name: isAdminMsg
-        ? viewerType === 'admin'
-          ? `${m.sender_name || 'أدمن'} (إدارة)`
-          : 'إدارة Secret Santa 🎅'
+        ? 'إدارة Secret Santa 🎅'
         : viewerType === 'user'
         ? 'أنت'
         : targetUserName,
@@ -725,6 +723,16 @@ router.post('/admin/users/:id/messages', requireAuth, requireAdmin, (req, res) =
 
   const [formatted] = formatPreApprovalMessages([inserted], 'admin', targetUser.name);
   res.status(201).json({ message: formatted });
+});
+
+router.delete('/admin/users/:id/messages', requireAuth, requireAdmin, (req, res) => {
+  const targetId = Number(req.params.id);
+  const targetUser = db.prepare('SELECT id FROM users WHERE id = ?').get(targetId);
+  if (!targetUser) return res.status(404).json({ error: 'المستخدم غير موجود' });
+
+  const result = db.prepare('DELETE FROM pre_approval_messages WHERE user_id = ?').run(targetId);
+  broadcastPreApprovalMessage(targetId);
+  res.json({ ok: true, deletedCount: Number(result.changes || 0) });
 });
 
 router.post('/admin/users/:id/approve', requireAuth, requireAdmin, (req, res) => {
@@ -1320,11 +1328,11 @@ router.post('/push/test', requireAuth, async (req, res) => {
 router.get('/announcements', requireAuth, requireApproved, (req, res) => {
   const rows = db
     .prepare(
-      `SELECT a.*, g.name AS group_name, u.name AS sender_name,
+      `SELECT a.id, a.title, a.body, a.target_type, a.target_group_id, a.created_at,
+              g.name AS group_name, 'إدارة Secret Santa 🎅' AS sender_name,
               CASE WHEN ar.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_read
        FROM announcements a
        LEFT JOIN groups g ON g.id = a.target_group_id
-       LEFT JOIN users u ON u.id = a.created_by
        LEFT JOIN announcement_reads ar ON ar.announcement_id = a.id AND ar.user_id = ?
        WHERE a.target_type = 'all'
           OR (a.target_type = 'group' AND EXISTS (
@@ -1362,10 +1370,10 @@ router.post('/announcements/read-all', requireAuth, requireApproved, (req, res) 
 router.get('/admin/announcements', requireAuth, requireAdmin, (req, res) => {
   const rows = db
     .prepare(
-      `SELECT a.*, g.name AS group_name, u.name AS sender_name
+      `SELECT a.id, a.title, a.body, a.target_type, a.target_group_id, a.created_at,
+              g.name AS group_name, 'إدارة Secret Santa 🎅' AS sender_name
        FROM announcements a
        LEFT JOIN groups g ON g.id = a.target_group_id
-       LEFT JOIN users u ON u.id = a.created_by
        ORDER BY a.id DESC
        LIMIT 50`
     )
@@ -1460,10 +1468,10 @@ router.post('/admin/announcements', requireAuth, requireAdmin, async (req, res) 
 
   const created = db
     .prepare(
-      `SELECT a.*, g.name AS group_name, u.name AS sender_name
+      `SELECT a.id, a.title, a.body, a.target_type, a.target_group_id, a.created_at,
+              g.name AS group_name, 'إدارة Secret Santa 🎅' AS sender_name
        FROM announcements a
        LEFT JOIN groups g ON g.id = a.target_group_id
-       LEFT JOIN users u ON u.id = a.created_by
        WHERE a.id = ?`
     )
     .get(ins.lastInsertRowid);
