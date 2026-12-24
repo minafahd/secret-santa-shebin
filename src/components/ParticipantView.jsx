@@ -1,6 +1,18 @@
-import React, { useEffect, useState } from 'react';
-import { Gift, MessageCircle, User, Sparkles, Calendar, Save, CheckCircle2, KeyRound } from 'lucide-react';
-import { apiRequest, formatAge, formatGender, formatTime, subscribeChatStream } from '../api';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Gift,
+  MessageCircle,
+  User,
+  Sparkles,
+  Calendar,
+  Save,
+  CheckCircle2,
+  KeyRound,
+  Send,
+  ArrowRight,
+  Shield,
+} from 'lucide-react';
+import { apiRequest, formatAge, formatGender, formatTime, subscribeAppEvents } from '../api';
 import ChatRoom from './ChatRoom';
 import WishlistEditor from './WishlistEditor';
 import AnnouncementsBox from './AnnouncementsBox';
@@ -17,6 +29,12 @@ export default function ParticipantView({
   const [localTab, setLocalTab] = useState('matches'); // 'matches' | 'chat' | 'profile'
   const [matchesData, setMatchesData] = useState({ matches: [], draftGroups: [] });
   const [threads, setThreads] = useState([]);
+  const [adminMessages, setAdminMessages] = useState([]);
+  const [adminReplyText, setAdminReplyText] = useState('');
+  const [sendingAdminReply, setSendingAdminReply] = useState(false);
+  const [adminChatErr, setAdminChatErr] = useState('');
+  const adminMsgListRef = useRef(null);
+  const adminChatBoxRef = useRef(null);
   const [localThreadId, setLocalThreadId] = useState(null);
   const [loading, setLoading] = useState(true);
 
@@ -45,17 +63,34 @@ export default function ParticipantView({
   const [passwordMsg, setPasswordMsg] = useState('');
   const [passwordErr, setPasswordErr] = useState('');
 
+  const loadAdminMessages = async () => {
+    try {
+      const res = await apiRequest('/my/admin-messages');
+      setAdminMessages(res.messages || []);
+    } catch {
+      // ignore
+    }
+  };
+
   const loadData = async () => {
     try {
-      const [m, t] = await Promise.all([
+      const [m, t, am] = await Promise.all([
         apiRequest('/my/matches'),
         apiRequest('/chat/threads'),
+        apiRequest('/my/admin-messages').catch(() => ({ messages: [] })),
       ]);
       setMatchesData(m);
       setThreads(t.threads);
-      if (t.threads.length > 0 && !selectedThreadId) {
-        const initialId = navIntent?.threadId ? navIntent.threadId : t.threads[0].assignmentId;
-        setSelectedThreadId(initialId, false);
+      setAdminMessages(am.messages || []);
+      if (!selectedThreadId) {
+        if (navIntent?.open === 'pending_chat') {
+          setSelectedThreadId('admin_dm', false);
+        } else if (t.threads.length > 0) {
+          const initialId = navIntent?.threadId ? navIntent.threadId : t.threads[0].assignmentId;
+          setSelectedThreadId(initialId, false);
+        } else {
+          setSelectedThreadId('admin_dm', false);
+        }
       }
     } finally {
       setLoading(false);
@@ -74,6 +109,10 @@ export default function ParticipantView({
         setLocalThreadId(navIntent.threadId);
       }
       refreshThreads();
+    } else if (navIntent.open === 'pending_chat') {
+      setLocalTab('chat');
+      setLocalThreadId('admin_dm');
+      loadAdminMessages();
     } else if (navIntent.open === 'matches') {
       setLocalTab('matches');
       loadData();
@@ -85,11 +124,47 @@ export default function ParticipantView({
   };
 
   useEffect(() => {
-    const unsub = subscribeChatStream(() => {
-      refreshThreads();
+    const unsub = subscribeAppEvents({
+      onMessage: () => refreshThreads(),
+      onPreApprovalMessage: () => loadAdminMessages(),
     });
     return unsub;
   }, []);
+
+  const lastAdminMsgId =
+    adminMessages.length > 0 ? adminMessages[adminMessages.length - 1].id : null;
+
+  useEffect(() => {
+    if (tab !== 'chat' || selectedThreadId !== 'admin_dm') return;
+    requestAnimationFrame(() => {
+      if (adminMsgListRef.current) {
+        adminMsgListRef.current.scrollTop = adminMsgListRef.current.scrollHeight;
+      }
+      if (window.innerWidth <= 820 && adminChatBoxRef.current) {
+        adminChatBoxRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }
+    });
+  }, [tab, selectedThreadId, adminMessages.length, lastAdminMsgId]);
+
+  const handleSendAdminReply = async (e) => {
+    e.preventDefault();
+    const clean = adminReplyText.trim();
+    if (!clean) return;
+    setSendingAdminReply(true);
+    setAdminChatErr('');
+    try {
+      await apiRequest('/my/admin-messages', {
+        method: 'POST',
+        body: { body: clean },
+      });
+      setAdminReplyText('');
+      await loadAdminMessages();
+    } catch (err) {
+      setAdminChatErr(err.message);
+    } finally {
+      setSendingAdminReply(false);
+    }
+  };
 
   const openChatThread = (assignmentId) => {
     setLocalThreadId(assignmentId);
@@ -167,7 +242,7 @@ export default function ParticipantView({
           onClick={() => setTab('chat')}
         >
           <MessageCircle size={17} />
-          الشات السري ({threads.length})
+          الشات والمحادثات ({threads.length + 1})
         </button>
         <button
           type="button"
@@ -182,15 +257,50 @@ export default function ParticipantView({
       {tab === 'matches' && (
         <div>
           <AnnouncementsBox />
+          {adminMessages.length > 0 && (
+            <div
+              className="alert alert-info"
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                flexWrap: 'wrap',
+                gap: 10,
+              }}
+            >
+              <span>
+                💬 لديك <strong>{adminMessages.length}</strong> رسالة في محادثتك مع{' '}
+                <strong>إدارة Secret Santa</strong>
+              </span>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => openChatThread('admin_dm')}
+              >
+                <MessageCircle size={15} />
+                فتح شات الإدارة
+              </button>
+            </div>
+          )}
           {loading ? (
             <div className="card">جاري تحميل بياناتك...</div>
           ) : matchesData.matches.length === 0 && matchesData.draftGroups.length === 0 ? (
             <div className="card" style={{ textAlign: 'center', padding: 36 }}>
               <Gift size={48} color="#c81e32" style={{ marginBottom: 10 }} />
               <h2 style={{ marginTop: 0 }}>حسابك معتمد وجاهز! 🎉</h2>
-              <p style={{ color: 'var(--text-muted)', maxWidth: 520, margin: '0 auto' }}>
+              <p style={{ color: 'var(--text-muted)', maxWidth: 520, margin: '0 auto 16px' }}>
                 تمت الموافقة على حسابك بنجاح. بمجرد ما الأدمن يضيفك لمجموعة وينشر السيركل الخاص بيها، هيظهرلك هنا الشخص اللي هتجيبله هدية وقائمة أمنياته!
               </p>
+              <button
+                type="button"
+                className="btn btn-gold"
+                onClick={() => openChatThread('admin_dm')}
+              >
+                <MessageCircle size={17} />
+                {adminMessages.length > 0
+                  ? `متابعة الشات مع إدارة Secret Santa (${adminMessages.length})`
+                  : 'التواصل مع إدارة Secret Santa'}
+              </button>
             </div>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
@@ -302,53 +412,186 @@ export default function ParticipantView({
         </div>
       )}
 
-      {tab === 'chat' && (
-        <div className="chat-layout">
-          <div className="thread-list">
-            {threads.length === 0 ? (
-              <div className="card-soft">لا توجد محادثات نشطة حالياً حتى يتم نشر السيركل.</div>
-            ) : (
-              threads.map((t) => (
-                <button
-                  type="button"
-                  key={t.assignmentId}
-                  className={`thread-item ${selectedThreadId === t.assignmentId ? 'active' : ''}`}
-                  onClick={() => setSelectedThreadId(t.assignmentId)}
-                >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-                    <strong style={{ fontSize: '0.94rem' }}>{t.title}</strong>
-                    <span className="badge badge-approved" style={{ fontSize: '0.7rem' }}>
-                      {t.groupName}
-                    </span>
-                  </div>
-                  <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginBottom: 4 }}>
-                    {t.subtitle}
-                  </div>
-                  {t.lastMessage ? (
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
-                      <div style={{ fontSize: '0.82rem', color: '#333', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                        <strong>{t.lastMessage.display_sender_name}:</strong> {t.lastMessage.body}
+      {tab === 'chat' && (() => {
+        const lastAdminMsg =
+          adminMessages.length > 0 ? adminMessages[adminMessages.length - 1] : null;
+        const adminThreadItem = {
+          kind: 'admin_dm',
+          key: 'admin_dm',
+          sortTime: lastAdminMsg?.created_at || '',
+        };
+        const combinedThreads = [
+          ...threads.map((t) => ({
+            kind: 'circle',
+            key: t.assignmentId,
+            sortTime: t.lastMessage?.created_at || '',
+            thread: t,
+          })),
+          adminThreadItem,
+        ].sort((a, b) => {
+          if (a.sortTime && b.sortTime) return b.sortTime.localeCompare(a.sortTime);
+          if (a.sortTime) return -1;
+          if (b.sortTime) return 1;
+          return a.kind === 'circle' ? -1 : 1;
+        });
+
+        return (
+          <div className="chat-layout">
+            <div className="thread-list">
+              {combinedThreads.map((item) => {
+                if (item.kind === 'admin_dm') {
+                  return (
+                    <button
+                      type="button"
+                      key="admin_dm"
+                      className={`thread-item ${selectedThreadId === 'admin_dm' ? 'active' : ''}`}
+                      onClick={() => setSelectedThreadId('admin_dm')}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                        <strong style={{ fontSize: '0.94rem', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                          <Shield size={15} color="#c81e32" />
+                          إدارة Secret Santa 🎅
+                        </strong>
+                        <span className="badge badge-admin" style={{ fontSize: '0.7rem' }}>
+                          الإدارة
+                        </span>
                       </div>
-                      <span style={{ fontSize: '0.72rem', color: '#888', flexShrink: 0 }}>
-                        {formatTime(t.lastMessage.created_at)}
+                      <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginBottom: 4 }}>
+                        تواصل مباشر مع إدارة اللعبة
+                      </div>
+                      {lastAdminMsg ? (
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                          <div style={{ fontSize: '0.82rem', color: '#333', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                            <strong>{lastAdminMsg.display_sender_name}:</strong> {lastAdminMsg.body}
+                          </div>
+                          <span style={{ fontSize: '0.72rem', color: '#888', flexShrink: 0 }}>
+                            {formatTime(lastAdminMsg.created_at)}
+                          </span>
+                        </div>
+                      ) : (
+                        <div style={{ fontSize: '0.78rem', color: '#888' }}>
+                          ابعت استفسارك لإدارة اللعبة...
+                        </div>
+                      )}
+                    </button>
+                  );
+                }
+
+                const t = item.thread;
+                return (
+                  <button
+                    type="button"
+                    key={t.assignmentId}
+                    className={`thread-item ${selectedThreadId === t.assignmentId ? 'active' : ''}`}
+                    onClick={() => setSelectedThreadId(t.assignmentId)}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                      <strong style={{ fontSize: '0.94rem' }}>{t.title}</strong>
+                      <span className="badge badge-approved" style={{ fontSize: '0.7rem' }}>
+                        {t.groupName}
                       </span>
                     </div>
+                    <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginBottom: 4 }}>
+                      {t.subtitle}
+                    </div>
+                    {t.lastMessage ? (
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                        <div style={{ fontSize: '0.82rem', color: '#333', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                          <strong>{t.lastMessage.display_sender_name}:</strong> {t.lastMessage.body}
+                        </div>
+                        <span style={{ fontSize: '0.72rem', color: '#888', flexShrink: 0 }}>
+                          {formatTime(t.lastMessage.created_at)}
+                        </span>
+                      </div>
+                    ) : (
+                      <div style={{ fontSize: '0.78rem', color: '#888' }}>ابدأ المحادثة الآن...</div>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            {selectedThreadId === 'admin_dm' ? (
+              <div ref={adminChatBoxRef} className="chat-box">
+                <div className="chat-header">
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-outline chat-back-btn"
+                      onClick={handleChatBack}
+                      title="رجوع"
+                    >
+                      <ArrowRight size={15} />
+                      رجوع
+                    </button>
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontWeight: 800, fontSize: '1rem' }}>
+                        🎅 إدارة Secret Santa
+                      </div>
+                      <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
+                        تواصل مباشر مع إدارة اللعبة — مستمر معك قبل وبعد الموافقة
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div ref={adminMsgListRef} className="chat-messages">
+                  {adminMessages.length === 0 ? (
+                    <div style={{ textAlign: 'center', margin: 'auto', color: 'var(--text-muted)', maxWidth: 360 }}>
+                      <p style={{ fontSize: '1.05rem', fontWeight: 700, marginBottom: 6 }}>
+                        تواصل مع إدارة Secret Santa 💬
+                      </p>
+                      <p style={{ fontSize: '0.86rem' }}>
+                        لو عندك أي سؤال أو استفسار لإدارة اللعبة ابعت رسالتك هنا وهنرد عليك فوراً!
+                      </p>
+                    </div>
                   ) : (
-                    <div style={{ fontSize: '0.78rem', color: '#888' }}>ابدأ المحادثة الآن...</div>
+                    adminMessages.map((m) => (
+                      <div key={m.id} className={`msg-row ${m.is_mine ? 'mine' : 'other'}`}>
+                        <div className="msg-sender">
+                          {m.display_sender_name} • {formatTime(m.created_at)}
+                        </div>
+                        <div className="msg-bubble">{m.body}</div>
+                      </div>
+                    ))
                   )}
-                </button>
-              ))
+                </div>
+
+                {adminChatErr && (
+                  <div className="alert alert-error" style={{ margin: '0 12px 8px' }}>
+                    {adminChatErr}
+                  </div>
+                )}
+
+                <form className="chat-input-bar" onSubmit={handleSendAdminReply}>
+                  <input
+                    type="text"
+                    className="form-control"
+                    placeholder="اكتب رسالتك لإدارة Secret Santa..."
+                    value={adminReplyText}
+                    onChange={(e) => setAdminReplyText(e.target.value)}
+                  />
+                  <button
+                    type="submit"
+                    className="btn btn-primary"
+                    disabled={sendingAdminReply || !adminReplyText.trim()}
+                  >
+                    <Send size={17} />
+                    {sendingAdminReply ? 'جاري الإرسال...' : 'إرسال'}
+                  </button>
+                </form>
+              </div>
+            ) : (
+              <ChatRoom
+                assignmentId={selectedThreadId}
+                mode="participant"
+                onMessageSent={refreshThreads}
+                onBack={handleChatBack}
+              />
             )}
           </div>
-
-          <ChatRoom
-            assignmentId={selectedThreadId}
-            mode="participant"
-            onMessageSent={refreshThreads}
-            onBack={handleChatBack}
-          />
-        </div>
-      )}
+        );
+      })()}
 
       {tab === 'profile' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 18, maxWidth: 720 }}>

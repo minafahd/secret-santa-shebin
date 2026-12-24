@@ -182,6 +182,14 @@ export default function App() {
         adminModal: null,
         adminDmUserId: null,
       });
+    } else if (navIntent.open === 'pending_chat' && user.status === 'approved') {
+      pushNav({
+        appView: 'participant',
+        participantTab: 'chat',
+        participantThreadId: 'admin_dm',
+        adminModal: null,
+        adminDmUserId: null,
+      });
     } else if (navIntent.open === 'matches') {
       if (hadOpenParam) {
         replaceNav({ appView: 'participant', participantTab: 'matches' });
