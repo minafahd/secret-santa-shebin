@@ -146,7 +146,7 @@ export default function ChatRoom({
             </div>
             {thread && (
               <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
-                {thread.groupName} •{' '}
+                {mode === 'admin' && thread.groupName ? `${thread.groupName} • ` : ''}
                 {mode === 'admin'
                   ? 'تشارك الآن باسم: Santa Claus 🎅'
                   : thread.myRole === 'giver'

@@ -339,7 +339,7 @@ export default function ParticipantView({
             <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
               {matchesData.draftGroups.map((dg) => (
                 <div key={dg.id} className="alert alert-info" style={{ marginBottom: 0 }}>
-                  ⏳ أنت عضو في مجموعة <strong>{dg.name}</strong> — السيركل قيد التجهيز والمراجعة من الأدمن، وهيتنشر قريباً!
+                  ⏳ حسابك قيد التجهيز للمشاركة في السيركل القادم — بمجرد ما الأدمن ينشره هيظهرلك هنا!
                 </div>
               ))}
 
@@ -348,7 +348,7 @@ export default function ParticipantView({
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 16 }}>
                     <div>
                       <span className="badge badge-approved" style={{ marginBottom: 6 }}>
-                        🎄 {m.group.name}
+                        🎄 Secret Santa
                       </span>
                       <h2 style={{ margin: 0 }}>قرعة Secret Santa جاهزة!</h2>
                     </div>
@@ -553,9 +553,6 @@ export default function ParticipantView({
                             ✓ مقروء
                           </span>
                         ) : null}
-                        <span className="badge badge-approved" style={{ fontSize: '0.7rem' }}>
-                          {t.groupName}
-                        </span>
                       </div>
                     </div>
                     <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginBottom: 4 }}>

@@ -330,7 +330,7 @@ router.get('/my/matches', requireAuth, requireApproved, (req, res) => {
 
   const draftGroups = db
     .prepare(
-      `SELECT g.id, g.name, g.description, g.budget, g.event_date
+      `SELECT g.id, g.description, g.budget, g.event_date
        FROM group_members gm
        JOIN groups g ON g.id = gm.group_id
        WHERE gm.user_id = ? AND g.status = 'draft'
@@ -341,7 +341,7 @@ router.get('/my/matches', requireAuth, requireApproved, (req, res) => {
   const matches = publishedRows.map((row) => ({
     group: {
       id: row.group_id,
-      name: row.group_name,
+      name: 'Secret Santa',
       description: row.group_description,
       budget: row.group_budget,
       event_date: row.group_event_date,
@@ -453,7 +453,6 @@ router.get('/chat/threads', requireAuth, requireApproved, (req, res) => {
     return {
       assignmentId: row.assignment_id,
       groupId: row.group_id,
-      groupName: row.group_name,
       myRole: isGiver ? 'giver' : 'receiver',
       title: isGiver ? `هدية لـ ${row.receiver_name}` : 'Secret Santa 🎁',
       subtitle: isGiver
@@ -552,7 +551,6 @@ router.get('/chat/threads/:assignmentId/messages', requireAuth, requireApproved,
     const isGiver = req.user.id === assignment.giver_id;
     threadMeta = {
       assignmentId: assignment.id,
-      groupName: assignment.group_name,
       mode: 'participant',
       myRole: isGiver ? 'giver' : 'receiver',
       partnerName: isGiver ? assignment.receiver_name : 'Secret Santa',
@@ -1206,7 +1204,7 @@ router.delete('/admin/users/:id', requireAuth, requireAdmin, (req, res) => {
 
   for (const n of notificationsToSend) {
     sendPushToUsers([n.userId], {
-      title: `🔄 تحديث في سيركل ${n.groupName}`,
+      title: '🔄 تحديث في السيركل الخاص بك',
       body: `الشخص الذي ستشتري له الهدية الآن هو: ${n.nextReceiverName} 🎁`,
       url: '/',
     }).catch(() => {});
@@ -1824,7 +1822,7 @@ router.post('/admin/groups/:id/publish', requireAuth, requireAdmin, (req, res) =
     .all(groupId)
     .map((r) => r.user_id);
   sendPushToUsers(memberIds, {
-    title: `🎄 تم نشر سيركل ${group.name}!`,
+    title: '🎄 تم نشر سيركل Secret Santa!',
     body: 'ادخل الآن لتعرف الشخص الذي ستهديه وتبدأ الشات السري 🎁',
     url: '/?open=matches',
   }).catch(() => {});
@@ -1961,10 +1959,9 @@ router.get('/announcements', requireAuth, requireApproved, (req, res) => {
   const rows = db
     .prepare(
       `SELECT a.id, a.title, a.body, a.target_type, a.target_group_id, a.created_at,
-              g.name AS group_name, 'إدارة Secret Santa 🎅' AS sender_name,
+              'إدارة Secret Santa 🎅' AS sender_name,
               CASE WHEN ar.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_read
        FROM announcements a
-       LEFT JOIN groups g ON g.id = a.target_group_id
        LEFT JOIN announcement_reads ar ON ar.announcement_id = a.id AND ar.user_id = ?
        WHERE a.target_type = 'all'
           OR (a.target_type = 'group' AND EXISTS (

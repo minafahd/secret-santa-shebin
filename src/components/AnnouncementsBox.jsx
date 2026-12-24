@@ -66,7 +66,7 @@ export default function AnnouncementsBox() {
               <strong>{a.title}</strong>
               <div style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: '0.76rem', color: 'var(--text-muted)' }}>
                 <span className="badge badge-approved">
-                  {a.target_type === 'all' ? 'لكل المشاركين' : a.group_name || 'مجموعة'}
+                  {a.target_type === 'all' ? 'رسالة عامة' : 'رسالة خاصة بك'}
                 </span>
                 <span>{formatTime(a.created_at)}</span>
               </div>
