@@ -26,7 +26,11 @@ function getOrCreateVapidKeys() {
 }
 
 const vapidKeys = getOrCreateVapidKeys();
-const contactEmail = process.env.VAPID_SUBJECT || 'mailto:admin@secret-santa-shebin.local';
+const contactEmail =
+  process.env.VAPID_SUBJECT ||
+  (process.env.RAILWAY_PUBLIC_DOMAIN
+    ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN}`
+    : 'mailto:admin@secret-santa-shebin.app');
 webpush.setVapidDetails(contactEmail, vapidKeys.publicKey, vapidKeys.privateKey);
 
 function getPublicVapidKey() {
@@ -42,7 +46,7 @@ async function sendPushToUsers(userIds, payload) {
     .prepare(`SELECT id, endpoint, p256dh, auth FROM push_subscriptions WHERE user_id IN (${placeholders})`)
     .all(...uniqueIds);
 
-  if (subs.length === 0) return { sent: 0, failed: 0 };
+  if (subs.length === 0) return { sent: 0, failed: 0, subscriptionCount: 0, errors: [] };
 
   const bodyStr = JSON.stringify({
     title: payload.title || 'Secret Santa — شباب شبين الكوم',
@@ -52,6 +56,7 @@ async function sendPushToUsers(userIds, payload) {
 
   let sent = 0;
   let failed = 0;
+  const errors = [];
 
   await Promise.all(
     subs.map(async (sub) => {
@@ -66,6 +71,9 @@ async function sendPushToUsers(userIds, payload) {
         sent++;
       } catch (err) {
         failed++;
+        const msg = err?.body || err?.message || `HTTP ${err?.statusCode || 'error'}`;
+        errors.push({ statusCode: err?.statusCode || null, message: String(msg).slice(0, 180) });
+        console.error('WebPush error:', err?.statusCode, msg);
         if (err && (err.statusCode === 404 || err.statusCode === 410)) {
           db.prepare('DELETE FROM push_subscriptions WHERE id = ?').run(sub.id);
         }
@@ -73,7 +81,7 @@ async function sendPushToUsers(userIds, payload) {
     })
   );
 
-  return { sent, failed };
+  return { sent, failed, subscriptionCount: subs.length, errors };
 }
 
 module.exports = {

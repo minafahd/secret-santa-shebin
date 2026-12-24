@@ -88,7 +88,12 @@ export default function InstallAndPushBanner({
       playChristmasChime();
       const res = await apiRequest('/push/test', { method: 'POST' });
       if (res.sent > 0) {
-        setStatusMsg('تم إرسال إشعار تجريبي لموبايلك! تفقد شريط الإشعارات 🔔');
+        setStatusMsg(
+          `تم إرسال إشعار تجريبي بنجاح إلى ${res.sent} جهاز! تفقد شريط الإشعارات 🔔`
+        );
+      } else if (res.failed > 0) {
+        const detail = res.errors?.[0]?.message || `كود ${res.errors?.[0]?.statusCode || ''}`;
+        setErrMsg(`فشل إرسال الإشعار (${detail}) — جرب إيقاف الإشعارات ثم تفعيلها من جديد.`);
       } else {
         setErrMsg('لا يوجد اشتراك نشط حالياً — اضغط تفعيل الإشعارات أولاً.');
       }
