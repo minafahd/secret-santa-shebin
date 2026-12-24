@@ -580,6 +580,30 @@ textarea {
   background: #fff7f8;
 }
 
+.thread-item.unread {
+  border-color: #df6b77;
+  background: #fff4f5;
+  box-shadow: 0 3px 12px rgba(200, 30, 50, 0.08);
+}
+
+.thread-item.unread .thread-preview {
+  color: var(--text-dark);
+  font-weight: 700;
+}
+
+.unread-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--crimson);
+  color: #fff;
+  font-size: 0.72rem;
+  font-weight: 800;
+  padding: 2px 8px;
+  border-radius: 999px;
+  line-height: 1.4;
+}
+
 .chat-box {
   display: flex;
   flex-direction: column;
@@ -747,6 +771,14 @@ th {
 @media (max-width: 820px) {
   .chat-back-btn {
     display: inline-flex;
+  }
+
+  .chat-layout.no-selection .chat-box {
+    display: none;
+  }
+
+  .chat-layout.has-selection .thread-list {
+    display: none;
   }
 }
 

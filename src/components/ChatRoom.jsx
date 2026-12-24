@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Send, Eye, ShieldAlert, ArrowRight } from 'lucide-react';
-import { apiRequest, formatTime, subscribeChatStream } from '../api';
+import { apiRequest, formatTime, subscribeAppEvents } from '../api';
 
 const ADMIN_ICEBREAKERS = [
   'أهلاً بكم! أنا Santa Claus 🎅 جيت أساعدكم تبدأوا الكلام — تحبوا تسألوا عن إيه بخصوص الهدية؟',
@@ -14,10 +14,12 @@ export default function ChatRoom({
   revealOwnSanta = false,
   onToggleReveal,
   onMessageSent,
+  onRead,
   onBack,
 }) {
   const [thread, setThread] = useState(null);
   const [messages, setMessages] = useState([]);
+  const [partnerLastReadId, setPartnerLastReadId] = useState(0);
   const [text, setText] = useState('');
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
@@ -29,11 +31,13 @@ export default function ChatRoom({
     if (!assignmentId) return;
     try {
       const data = await apiRequest(
-        `/chat/threads/${assignmentId}/messages?mode=${mode}&reveal=${revealOwnSanta ? '1' : '0'}`
+        `/chat/threads/${assignmentId}/messages?mode=${mode}&reveal=${revealOwnSanta ? '1' : '0'}&markRead=1`
       );
       setThread(data.thread);
       setMessages(data.messages);
+      setPartnerLastReadId(Number(data.partnerLastReadId || 0));
       setError('');
+      onRead?.();
     } catch (err) {
       setError(err.message);
     } finally {
@@ -42,15 +46,34 @@ export default function ChatRoom({
   };
 
   useEffect(() => {
+    if (!assignmentId) {
+      setThread(null);
+      setMessages([]);
+      setPartnerLastReadId(0);
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     loadMessages();
   }, [assignmentId, mode, revealOwnSanta]);
 
   useEffect(() => {
-    const unsub = subscribeChatStream((ev) => {
-      if (Number(ev.assignmentId) === Number(assignmentId)) {
-        loadMessages();
-      }
+    if (!assignmentId) return undefined;
+    const unsub = subscribeAppEvents({
+      onMessage: (ev) => {
+        if (Number(ev.assignmentId) === Number(assignmentId)) {
+          loadMessages();
+        }
+      },
+      onReadReceipt: (ev) => {
+        if (Number(ev.assignmentId) === Number(assignmentId) && ev.type === 'circle_participant') {
+          apiRequest(
+            `/chat/threads/${assignmentId}/messages?mode=${mode}&reveal=${revealOwnSanta ? '1' : '0'}`
+          )
+            .then((data) => setPartnerLastReadId(Number(data.partnerLastReadId || 0)))
+            .catch(() => {});
+        }
+      },
     });
     return unsub;
   }, [assignmentId, mode, revealOwnSanta]);
@@ -170,18 +193,41 @@ export default function ChatRoom({
           </div>
         )}
 
-        {messages.map((m) => {
-          const isSanta = m.sender_role === 'santa_claus';
-          const rowClass = isSanta ? 'santa' : m.is_mine ? 'mine' : 'other';
-          return (
-            <div key={m.id} className={`msg-row ${rowClass}`}>
-              <div className="msg-sender">
-                {isSanta ? '🎅 Santa Claus' : m.display_sender_name} • {formatTime(m.created_at)}
+        {(() => {
+          const mineMsgs = messages.filter((msg) => msg.is_mine);
+          const lastMineId = mineMsgs.length > 0 ? mineMsgs[mineMsgs.length - 1].id : null;
+          return messages.map((m) => {
+            const isSanta = m.sender_role === 'santa_claus';
+            const rowClass = isSanta ? 'santa' : m.is_mine ? 'mine' : 'other';
+            const showReceipt = m.is_mine && m.id === lastMineId;
+            const isReadByOther = Number(m.id) <= Number(partnerLastReadId || 0);
+            return (
+              <div key={m.id} className={`msg-row ${rowClass}`}>
+                <div className="msg-sender">
+                  {isSanta ? '🎅 Santa Claus' : m.display_sender_name} • {formatTime(m.created_at)}
+                </div>
+                <div className="msg-bubble">{m.body}</div>
+                {showReceipt && (
+                  <div
+                    style={{
+                      fontSize: '0.72rem',
+                      marginTop: 2,
+                      color: isReadByOther ? 'var(--emerald)' : 'var(--text-muted)',
+                      fontWeight: isReadByOther ? 700 : 500,
+                      textAlign: 'left',
+                    }}
+                  >
+                    {isReadByOther
+                      ? mode === 'admin'
+                        ? '✓✓ قرأها أحد الطرفين'
+                        : '✓✓ تم القراءة'
+                      : '✓ تم الإرسال — لم تُفتح بعد'}
+                  </div>
+                )}
               </div>
-              <div className="msg-bubble">{m.body}</div>
-            </div>
-          );
-        })}
+            );
+          });
+        })()}
       </div>
 
       {mode === 'admin' && (

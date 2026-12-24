@@ -123,6 +123,15 @@ db.exec(`
     created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
+
+  CREATE TABLE IF NOT EXISTS chat_read_cursors (
+    scope TEXT NOT NULL,
+    thread_id INTEGER NOT NULL,
+    viewer_id INTEGER NOT NULL DEFAULT 0,
+    last_read_message_id INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (scope, thread_id, viewer_id)
+  );
 `);
 
 // Migrate existing users table if CHECK constraint predates 'chat_mod'

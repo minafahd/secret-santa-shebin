@@ -66,6 +66,7 @@ export default function AdminPanel({
   const [confirmClearAllAnn, setConfirmClearAllAnn] = useState(false);
   const [deletingAnnId, setDeletingAnnId] = useState(null);
   const [chatThreadCount, setChatThreadCount] = useState(0);
+  const [unreadChatCount, setUnreadChatCount] = useState(0);
 
   const [copied, setCopied] = useState(false);
   const [notice, setNotice] = useState('');
@@ -87,6 +88,7 @@ export default function AdminPanel({
   const [resetPwSaving, setResetPwSaving] = useState(false);
   const [dmTargetUser, setDmTargetUser] = useState(null);
   const [dmMessages, setDmMessages] = useState([]);
+  const [dmMemberLastReadId, setDmMemberLastReadId] = useState(0);
   const [dmText, setDmText] = useState('');
   const [dmSending, setDmSending] = useState(false);
   const [confirmClearDm, setConfirmClearDm] = useState(false);
@@ -125,7 +127,9 @@ export default function AdminPanel({
       ]);
       setUsers(uRes.users);
       setGroups(gRes.groups);
-      setChatThreadCount((cRes.threads || []).length);
+      const chatThreads = cRes.threads || [];
+      setChatThreadCount(chatThreads.length);
+      setUnreadChatCount(chatThreads.reduce((sum, t) => sum + Number(t.unreadCount || 0), 0));
       setAnnouncements(aRes.announcements);
       setPushSubscriberCount(aRes.subscriberCount || 0);
     } catch (err) {
@@ -141,13 +145,15 @@ export default function AdminPanel({
     if (!navIntent) return;
     if (navIntent.open === 'admin_dm' && navIntent.userId) {
       setLocalSubtab('users');
-      apiRequest(`/admin/users/${navIntent.userId}/messages`)
+      apiRequest(`/admin/users/${navIntent.userId}/messages?markRead=1`)
         .then((res) => {
           if (res.user) {
             setConfirmClearDm(false);
             setDmTargetUser(res.user);
             setDmMessages(res.messages || []);
+            setDmMemberLastReadId(Number(res.memberLastReadId || 0));
             setDmText('');
+            loadAll();
           }
         })
         .catch(() => {});
@@ -172,20 +178,42 @@ export default function AdminPanel({
   }, [navState?.adminModal]);
 
   useEffect(() => {
+    const refreshChatsSummary = () => {
+      apiRequest('/admin/chats')
+        .then((cRes) => {
+          const chatThreads = cRes.threads || [];
+          setChatThreadCount(chatThreads.length);
+          setUnreadChatCount(chatThreads.reduce((sum, t) => sum + Number(t.unreadCount || 0), 0));
+        })
+        .catch(() => {});
+    };
+    const refreshUsersOnly = () => {
+      apiRequest('/admin/users')
+        .then((uRes) => setUsers(uRes.users || []))
+        .catch(() => {});
+    };
     const unsub = subscribeAppEvents({
-      onMessage: () => {
-        apiRequest('/admin/chats')
-          .then((cRes) => setChatThreadCount((cRes.threads || []).length))
-          .catch(() => {});
-      },
+      onMessage: refreshChatsSummary,
       onPreApprovalMessage: (ev) => {
-        apiRequest('/admin/users')
-          .then((uRes) => setUsers(uRes.users || []))
-          .catch(() => {});
+        refreshUsersOnly();
         if (dmTargetUser && Number(ev.userId) === Number(dmTargetUser.id)) {
-          apiRequest(`/admin/users/${dmTargetUser.id}/messages`)
-            .then((mRes) => setDmMessages(mRes.messages || []))
+          apiRequest(`/admin/users/${dmTargetUser.id}/messages?markRead=1`)
+            .then((mRes) => {
+              setDmMessages(mRes.messages || []);
+              setDmMemberLastReadId(Number(mRes.memberLastReadId || 0));
+              refreshUsersOnly();
+            })
             .catch(() => {});
+        }
+      },
+      onReadReceipt: (ev) => {
+        if (ev?.type === 'circle_staff') {
+          refreshChatsSummary();
+        } else if (ev?.type === 'dm_staff' || ev?.type === 'dm_member') {
+          refreshUsersOnly();
+          if (dmTargetUser && Number(ev.userId) === Number(dmTargetUser.id) && ev?.type === 'dm_member') {
+            setDmMemberLastReadId((prev) => Math.max(prev, Number(ev.lastReadMessageId || 0)));
+          }
         }
       },
     });
@@ -276,8 +304,10 @@ export default function AdminPanel({
     setDmText('');
     if (pushNav) pushNav({ adminModal: 'dm', adminDmUserId: user.id });
     try {
-      const res = await apiRequest(`/admin/users/${user.id}/messages`);
+      const res = await apiRequest(`/admin/users/${user.id}/messages?markRead=1`);
       setDmMessages(res.messages || []);
+      setDmMemberLastReadId(Number(res.memberLastReadId || 0));
+      await loadAll();
     } catch (err) {
       setError(err.message);
     }
@@ -296,8 +326,9 @@ export default function AdminPanel({
         body: { body: clean },
       });
       setDmText('');
-      const res = await apiRequest(`/admin/users/${dmTargetUser.id}/messages`);
+      const res = await apiRequest(`/admin/users/${dmTargetUser.id}/messages?markRead=1`);
       setDmMessages(res.messages || []);
+      setDmMemberLastReadId(Number(res.memberLastReadId || 0));
       await loadAll();
     } catch (err) {
       setError(err.message);
@@ -725,14 +756,20 @@ export default function AdminPanel({
       </div>
 
       <div className="subtabs">
-        <button
-          type="button"
-          className={`subtab ${subtab === 'users' ? 'active' : ''}`}
-          onClick={() => setSubtab('users')}
-        >
-          <Users size={17} />
-          الطلبات والأعضاء ({pendingUsers.length} انتظار / {approvedUsers.length} معتمد)
-        </button>
+        {(() => {
+          const unreadDmTotal = users.reduce((sum, u) => sum + Number(u.unread_from_user || 0), 0);
+          return (
+            <button
+              type="button"
+              className={`subtab ${subtab === 'users' ? 'active' : ''}`}
+              onClick={() => setSubtab('users')}
+            >
+              <Users size={17} />
+              الطلبات والأعضاء ({pendingUsers.length} انتظار / {approvedUsers.length} معتمد)
+              {unreadDmTotal > 0 && <span className="unread-badge">{unreadDmTotal} رسالة جديدة</span>}
+            </button>
+          );
+        })()}
         <button
           type="button"
           className={`subtab ${subtab === 'groups' ? 'active' : ''}`}
@@ -748,6 +785,7 @@ export default function AdminPanel({
         >
           <MessageSquareHeart size={17} />
           غرفة Santa Claus للشات ({chatThreadCount})
+          {unreadChatCount > 0 && <span className="unread-badge">{unreadChatCount} جديد</span>}
         </button>
         <button
           type="button"
@@ -783,11 +821,21 @@ export default function AdminPanel({
               <p style={{ color: 'var(--text-muted)', margin: 0 }}>لا توجد طلبات مطابقة لبحثك 🔍</p>
             ) : (
               <div className="grid-2">
-                {filteredPendingUsers.map((u) => (
-                  <div key={u.id} className="card-soft" style={{ borderColor: '#ecd494', background: '#fffcf3' }}>
+                {filteredPendingUsers.map((u) => {
+                  const hasUnreadFromUser = Number(u.unread_from_user || 0) > 0;
+                  const hasUnreadByUser = Number(u.unread_by_user || 0) > 0;
+                  return (
+                  <div
+                    key={u.id}
+                    className="card-soft"
+                    style={{
+                      borderColor: hasUnreadFromUser ? '#df6b77' : '#ecd494',
+                      background: hasUnreadFromUser ? '#fff4f5' : '#fffcf3',
+                    }}
+                  >
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
                       <div>
-                        <h3 style={{ margin: '0 0 4px' }}>{u.name}</h3>
+                        <h3 style={{ margin: '0 0 4px', fontWeight: hasUnreadFromUser ? 900 : 700 }}>{u.name}</h3>
                         <div style={{ fontSize: '0.84rem', color: 'var(--text-muted)' }}>
                           📱 {u.phone} • {formatGender(u.gender)} • 🎂 {formatAge(u.birth_date)}
                         </div>
@@ -801,6 +849,20 @@ export default function AdminPanel({
                       {u.wishlist.notes && <div style={{ color: 'var(--text-muted)', marginTop: 4 }}>📝 {u.wishlist.notes}</div>}
                     </div>
 
+                    {u.admin_sent_count > 0 && (
+                      <div style={{ marginTop: 8, fontSize: '0.78rem' }}>
+                        {hasUnreadByUser ? (
+                          <span style={{ color: '#9f1223', fontWeight: 800 }}>
+                            ⏳ {u.unread_by_user} رسالة من الإدارة لم يفتحها بعد
+                          </span>
+                        ) : (
+                          <span style={{ color: 'var(--emerald)', fontWeight: 700 }}>
+                            ✓✓ قرأ رسائل الإدارة
+                          </span>
+                        )}
+                      </div>
+                    )}
+
                     <div style={{ display: 'flex', gap: 8, marginTop: 12, flexWrap: 'wrap' }}>
                       <button
                         type="button"
@@ -813,12 +875,21 @@ export default function AdminPanel({
                       </button>
                       <button
                         type="button"
-                        className="btn btn-gold btn-sm"
-                        style={{ flex: 1 }}
+                        className={`btn btn-sm ${hasUnreadFromUser ? 'btn-primary' : 'btn-gold'}`}
+                        style={{ flex: 1, fontWeight: hasUnreadFromUser ? 800 : 700 }}
                         onClick={() => openPreApprovalChat(u)}
                       >
                         <MessageCircle size={15} />
-                        مراسلة{u.pre_message_count > 0 ? ` (${u.pre_message_count})` : ''}
+                        مراسلة
+                        {hasUnreadFromUser ? (
+                          <span className="unread-badge" style={{ background: '#fff', color: 'var(--crimson)' }}>
+                            {u.unread_from_user} جديد
+                          </span>
+                        ) : u.pre_message_count > 0 ? (
+                          ` (${u.pre_message_count})`
+                        ) : (
+                          ''
+                        )}
                       </button>
                       <button
                         type="button"
@@ -831,7 +902,8 @@ export default function AdminPanel({
                       </button>
                     </div>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
@@ -874,10 +946,15 @@ export default function AdminPanel({
                   ) : (
                   filteredUsers.map((u) => {
                     const ug = userGroupMap.get(u.id);
+                    const hasUnreadFromUser = Number(u.unread_from_user || 0) > 0;
+                    const hasUnreadByUser = Number(u.unread_by_user || 0) > 0;
                     return (
-                    <tr key={u.id}>
+                    <tr
+                      key={u.id}
+                      style={hasUnreadFromUser ? { background: '#fff5f6' } : undefined}
+                    >
                       <td>
-                        <strong>{u.name}</strong>
+                        <strong style={{ fontWeight: hasUnreadFromUser ? 900 : 700 }}>{u.name}</strong>
                         {u.id === currentUser.id && <span style={{ fontSize: '0.75rem', color: 'var(--emerald)' }}> (أنت)</span>}
                       </td>
                       <td style={{ direction: 'ltr', textAlign: 'right' }}>{u.phone}</td>
@@ -934,15 +1011,44 @@ export default function AdminPanel({
                             </select>
                           )}
                           {u.id !== currentUser.id && (
-                            <button
-                              type="button"
-                              className="btn btn-outline btn-sm"
-                              onClick={() => openPreApprovalChat(u)}
-                              title="مراسلة قبل/بعد الموافقة"
-                            >
-                              <MessageCircle size={14} />
-                              رسالة{u.pre_message_count > 0 ? ` (${u.pre_message_count})` : ''}
-                            </button>
+                            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                              <button
+                                type="button"
+                                className={`btn btn-sm ${hasUnreadFromUser ? 'btn-primary' : 'btn-outline'}`}
+                                style={hasUnreadFromUser ? { fontWeight: 800 } : undefined}
+                                onClick={() => openPreApprovalChat(u)}
+                                title="مراسلة قبل/بعد الموافقة"
+                              >
+                                <MessageCircle size={14} />
+                                رسالة
+                                {hasUnreadFromUser ? (
+                                  <span className="unread-badge" style={{ background: '#fff', color: 'var(--crimson)' }}>
+                                    {u.unread_from_user} جديد
+                                  </span>
+                                ) : u.pre_message_count > 0 ? (
+                                  ` (${u.pre_message_count})`
+                                ) : (
+                                  ''
+                                )}
+                              </button>
+                              {u.admin_sent_count > 0 && (
+                                hasUnreadByUser ? (
+                                  <span
+                                    style={{ fontSize: '0.72rem', color: '#9f1223', fontWeight: 800 }}
+                                    title="رسائل أرسلتها الإدارة ولم يفتحها العضو بعد"
+                                  >
+                                    ⏳ {u.unread_by_user} غير مقروءة
+                                  </span>
+                                ) : (
+                                  <span
+                                    style={{ fontSize: '0.72rem', color: 'var(--emerald)', fontWeight: 700 }}
+                                    title="قرأ العضو كل رسائل الإدارة"
+                                  >
+                                    ✓✓ مقروءة
+                                  </span>
+                                )
+                              )}
+                            </div>
                           )}
                           {(!u.is_super_admin || currentUser.is_super_admin) && (
                             <button
@@ -1774,14 +1880,35 @@ export default function AdminPanel({
                   لا توجد رسائل بعد مع {dmTargetUser.name}. اكتب أول رسالة بالأسفل!
                 </div>
               ) : (
-                dmMessages.map((m) => (
-                  <div key={m.id} className={`msg-row ${m.is_mine ? 'mine' : 'other'}`}>
-                    <div className="msg-sender">
-                      {m.display_sender_name} • {formatTime(m.created_at)}
-                    </div>
-                    <div className="msg-bubble">{m.body}</div>
-                  </div>
-                ))
+                (() => {
+                  const mineMsgs = dmMessages.filter((msg) => msg.is_mine);
+                  const lastMineId = mineMsgs.length > 0 ? mineMsgs[mineMsgs.length - 1].id : null;
+                  return dmMessages.map((m) => {
+                    const showReceipt = m.is_mine && m.id === lastMineId;
+                    const isReadByUser = Number(m.id) <= Number(dmMemberLastReadId || 0);
+                    return (
+                      <div key={m.id} className={`msg-row ${m.is_mine ? 'mine' : 'other'}`}>
+                        <div className="msg-sender">
+                          {m.display_sender_name} • {formatTime(m.created_at)}
+                        </div>
+                        <div className="msg-bubble">{m.body}</div>
+                        {showReceipt && (
+                          <div
+                            style={{
+                              fontSize: '0.72rem',
+                              marginTop: 2,
+                              color: isReadByUser ? 'var(--emerald)' : 'var(--text-muted)',
+                              fontWeight: isReadByUser ? 700 : 500,
+                              textAlign: 'left',
+                            }}
+                          >
+                            {isReadByUser ? '✓✓ قرأها العضو' : '✓ أُرسلت — لم يفتحها العضو بعد'}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  });
+                })()
               )}
             </div>
 

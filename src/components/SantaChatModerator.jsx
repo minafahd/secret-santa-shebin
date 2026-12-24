@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { EyeOff } from 'lucide-react';
-import { apiRequest, formatTime, normalizeArabicSearch, subscribeChatStream } from '../api';
+import { apiRequest, formatTime, normalizeArabicSearch, subscribeAppEvents } from '../api';
 import ChatRoom from './ChatRoom';
 import SearchInput from './SearchInput';
 
@@ -32,9 +32,8 @@ export default function SantaChatModerator({
       setThreads(res.threads || []);
       setGroups(res.groups || []);
       setError('');
-      if (res.threads?.length > 0 && !selectedThreadId) {
-        const initialId = navIntent?.threadId ? navIntent.threadId : res.threads[0].assignmentId;
-        selectThread(initialId, false);
+      if (navIntent?.open === 'santa_chat' && navIntent?.threadId && !selectedThreadId) {
+        selectThread(navIntent.threadId, false);
       }
     } catch (err) {
       setError(err.message);
@@ -53,13 +52,19 @@ export default function SantaChatModerator({
   }, [navIntent?.seq]);
 
   useEffect(() => {
-    const unsub = subscribeChatStream(() => {
+    const refreshOnly = () => {
       apiRequest(`/admin/chats?revealIds=${revealedIds.join(',')}`)
         .then((res) => {
           setThreads(res.threads || []);
           setGroups(res.groups || []);
         })
         .catch(() => {});
+    };
+    const unsub = subscribeAppEvents({
+      onMessage: refreshOnly,
+      onReadReceipt: (ev) => {
+        if (ev?.type === 'circle_staff') refreshOnly();
+      },
     });
     return unsub;
   }, [revealedIds.join(',')]);
@@ -119,7 +124,7 @@ export default function SantaChatModerator({
         </div>
       </div>
 
-      <div className="chat-layout">
+      <div className={`chat-layout ${selectedThreadId ? 'has-selection' : 'no-selection'}`}>
         <div className="thread-list">
           {filteredThreads.length === 0 ? (
             <div className="card-soft">
@@ -128,42 +133,66 @@ export default function SantaChatModerator({
                 : 'لا توجد محادثات مطابقة للاسم الذي تبحث عنه 🔍'}
             </div>
           ) : (
-            filteredThreads.map((t) => (
-              <button
-                type="button"
-                key={t.assignmentId}
-                className={`thread-item ${selectedThreadId === t.assignmentId ? 'active' : ''}`}
-                onClick={() => selectThread(t.assignmentId, true)}
-              >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-                  <span className="badge badge-approved" style={{ fontSize: '0.72rem' }}>
-                    {t.groupName}
-                  </span>
-                  <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                    {t.messageCount} رسالة
-                  </span>
-                </div>
-                <div style={{ fontWeight: 800, fontSize: '0.92rem' }}>
-                  {t.isSelfReceiver && !t.revealed ? (
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                      <EyeOff size={14} color="#c81e32" /> هديتك إنت ← {t.receiverName}
+            filteredThreads.map((t) => {
+              const isUnread = Number(t.unreadCount || 0) > 0;
+              return (
+                <button
+                  type="button"
+                  key={t.assignmentId}
+                  className={`thread-item ${selectedThreadId === t.assignmentId ? 'active' : ''} ${
+                    isUnread ? 'unread' : ''
+                  }`}
+                  onClick={() => selectThread(t.assignmentId, true)}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, marginBottom: 4 }}>
+                    <span className="badge badge-approved" style={{ fontSize: '0.72rem' }}>
+                      {t.groupName}
                     </span>
-                  ) : (
-                    `${t.giverName} ← ${t.receiverName}`
-                  )}
-                </div>
-                {t.lastMessage && (
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, marginTop: 4 }}>
-                    <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                      <strong>{t.lastMessage.display_sender_name}:</strong> {t.lastMessage.body}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      {isUnread ? (
+                        <span className="unread-badge">{t.unreadCount} جديد</span>
+                      ) : t.messageCount > 0 ? (
+                        <span style={{ fontSize: '0.72rem', color: 'var(--emerald)', fontWeight: 700 }}>
+                          ✓ مقروء
+                        </span>
+                      ) : null}
+                      <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                        {t.messageCount} رسالة
+                      </span>
                     </div>
-                    <span style={{ fontSize: '0.72rem', color: '#888', flexShrink: 0 }}>
-                      {formatTime(t.lastMessage.created_at)}
-                    </span>
                   </div>
-                )}
-              </button>
-            ))
+                  <div style={{ fontWeight: isUnread ? 900 : 700, fontSize: '0.92rem' }}>
+                    {t.isSelfReceiver && !t.revealed ? (
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                        <EyeOff size={14} color="#c81e32" /> هديتك إنت ← {t.receiverName}
+                      </span>
+                    ) : (
+                      `${t.giverName} ← ${t.receiverName}`
+                    )}
+                  </div>
+                  {t.lastMessage && (
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, marginTop: 4 }}>
+                      <div
+                        className="thread-preview"
+                        style={{
+                          fontSize: '0.8rem',
+                          color: isUnread ? 'var(--text-dark)' : 'var(--text-muted)',
+                          fontWeight: isUnread ? 700 : 400,
+                          whiteSpace: 'nowrap',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                        }}
+                      >
+                        <strong>{t.lastMessage.display_sender_name}:</strong> {t.lastMessage.body}
+                      </div>
+                      <span style={{ fontSize: '0.72rem', color: '#888', flexShrink: 0 }}>
+                        {formatTime(t.lastMessage.created_at)}
+                      </span>
+                    </div>
+                  )}
+                </button>
+              );
+            })
           )}
         </div>
 
@@ -172,11 +201,14 @@ export default function SantaChatModerator({
           mode="admin"
           revealOwnSanta={selectedThread ? revealedIds.includes(selectedThread.assignmentId) : false}
           onToggleReveal={() => selectedThread && toggleRevealThread(selectedThread.assignmentId)}
-          onBack={
-            (navState?.__depth || 0) > 0 && popNavOrReplace
-              ? () => popNavOrReplace((s) => (s.__depth || 0) > 0, {})
-              : undefined
-          }
+          onBack={() => {
+            if (popNavOrReplace && (navState?.__depth || 0) > 0) {
+              popNavOrReplace((s) => Boolean(s.santaThreadId), { santaThreadId: null });
+            } else {
+              selectThread(null, false);
+            }
+          }}
+          onRead={loadChats}
           onMessageSent={loadChats}
         />
       </div>

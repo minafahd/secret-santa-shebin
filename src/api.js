@@ -82,7 +82,13 @@ export async function apiRequest(path, options = {}) {
   return data;
 }
 
-export function subscribeAppEvents({ onMessage, onAnnouncement, onPreApprovalMessage, onUserApproved }) {
+export function subscribeAppEvents({
+  onMessage,
+  onAnnouncement,
+  onPreApprovalMessage,
+  onUserApproved,
+  onReadReceipt,
+}) {
   const token = getToken();
   if (!token) return () => {};
   const source = new EventSource(`/api/chat/stream?token=${encodeURIComponent(token)}`);
@@ -124,6 +130,15 @@ export function subscribeAppEvents({ onMessage, onAnnouncement, onPreApprovalMes
       try {
         playChristmasChime();
         onUserApproved(JSON.parse(ev.data));
+      } catch {
+        // ignore
+      }
+    });
+  }
+  if (onReadReceipt) {
+    source.addEventListener('read_receipt', (ev) => {
+      try {
+        onReadReceipt(JSON.parse(ev.data));
       } catch {
         // ignore
       }

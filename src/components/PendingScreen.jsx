@@ -11,6 +11,7 @@ export default function PendingScreen({ user, onRefreshUser, navIntent }) {
 
   // Pre-approval direct messages with admin
   const [adminMessages, setAdminMessages] = useState([]);
+  const [staffLastReadId, setStaffLastReadId] = useState(0);
   const [replyText, setReplyText] = useState('');
   const [sendingReply, setSendingReply] = useState(false);
   const [chatErr, setChatErr] = useState('');
@@ -18,8 +19,9 @@ export default function PendingScreen({ user, onRefreshUser, navIntent }) {
 
   const loadMessages = async () => {
     try {
-      const data = await apiRequest('/my/admin-messages');
+      const data = await apiRequest('/my/admin-messages?markRead=1');
       setAdminMessages(data.messages || []);
+      setStaffLastReadId(Number(data.staffLastReadId || 0));
     } catch {
       // ignore
     }
@@ -29,6 +31,11 @@ export default function PendingScreen({ user, onRefreshUser, navIntent }) {
     loadMessages();
     const unsub = subscribeAppEvents({
       onPreApprovalMessage: () => loadMessages(),
+      onReadReceipt: (ev) => {
+        if (ev?.type === 'dm_staff') {
+          setStaffLastReadId((prev) => Math.max(prev, Number(ev.lastReadMessageId || 0)));
+        }
+      },
       onUserApproved: () => {
         apiRequest('/auth/me')
           .then((data) => onRefreshUser(data.user))
@@ -147,14 +154,35 @@ export default function PendingScreen({ user, onRefreshUser, navIntent }) {
             لا توجد رسائل من الأدمن حتى الآن — لو حابب تبعت استفسار لإدارة اللعبة اكتب رسالتك هنا 👇
           </div>
         ) : (
-          adminMessages.map((m) => (
-            <div key={m.id} className={`msg-row ${m.is_mine ? 'mine' : 'other'}`}>
-              <div className="msg-sender">
-                {m.display_sender_name} • {formatTime(m.created_at)}
-              </div>
-              <div className="msg-bubble">{m.body}</div>
-            </div>
-          ))
+          (() => {
+            const mineMsgs = adminMessages.filter((msg) => msg.is_mine);
+            const lastMineId = mineMsgs.length > 0 ? mineMsgs[mineMsgs.length - 1].id : null;
+            return adminMessages.map((m) => {
+              const showReceipt = m.is_mine && m.id === lastMineId;
+              const isReadByStaff = Number(m.id) <= Number(staffLastReadId || 0);
+              return (
+                <div key={m.id} className={`msg-row ${m.is_mine ? 'mine' : 'other'}`}>
+                  <div className="msg-sender">
+                    {m.display_sender_name} • {formatTime(m.created_at)}
+                  </div>
+                  <div className="msg-bubble">{m.body}</div>
+                  {showReceipt && (
+                    <div
+                      style={{
+                        fontSize: '0.72rem',
+                        marginTop: 2,
+                        color: isReadByStaff ? 'var(--emerald)' : 'var(--text-muted)',
+                        fontWeight: isReadByStaff ? 700 : 500,
+                        textAlign: 'left',
+                      }}
+                    >
+                      {isReadByStaff ? '✓✓ قرأتها الإدارة' : '✓ أُرسلت — لم تُفتح بعد'}
+                    </div>
+                  )}
+                </div>
+              );
+            });
+          })()
         )}
       </div>
 

@@ -30,6 +30,8 @@ export default function ParticipantView({
   const [matchesData, setMatchesData] = useState({ matches: [], draftGroups: [] });
   const [threads, setThreads] = useState([]);
   const [adminMessages, setAdminMessages] = useState([]);
+  const [adminUnreadCount, setAdminUnreadCount] = useState(0);
+  const [adminStaffLastReadId, setAdminStaffLastReadId] = useState(0);
   const [adminReplyText, setAdminReplyText] = useState('');
   const [sendingAdminReply, setSendingAdminReply] = useState(false);
   const [adminChatErr, setAdminChatErr] = useState('');
@@ -63,10 +65,21 @@ export default function ParticipantView({
   const [passwordMsg, setPasswordMsg] = useState('');
   const [passwordErr, setPasswordErr] = useState('');
 
-  const loadAdminMessages = async () => {
+  const loadAdminMessages = async (markRead = false) => {
     try {
-      const res = await apiRequest('/my/admin-messages');
+      const res = await apiRequest(`/my/admin-messages${markRead ? '?markRead=1' : ''}`);
       setAdminMessages(res.messages || []);
+      setAdminUnreadCount(Number(res.unreadCount || 0));
+      setAdminStaffLastReadId(Number(res.staffLastReadId || 0));
+    } catch {
+      // ignore
+    }
+  };
+
+  const markAdminMessagesRead = async () => {
+    try {
+      await apiRequest('/my/admin-messages/read', { method: 'POST' });
+      setAdminUnreadCount(0);
     } catch {
       // ignore
     }
@@ -77,19 +90,18 @@ export default function ParticipantView({
       const [m, t, am] = await Promise.all([
         apiRequest('/my/matches'),
         apiRequest('/chat/threads'),
-        apiRequest('/my/admin-messages').catch(() => ({ messages: [] })),
+        apiRequest('/my/admin-messages').catch(() => ({ messages: [], unreadCount: 0, staffLastReadId: 0 })),
       ]);
       setMatchesData(m);
       setThreads(t.threads);
       setAdminMessages(am.messages || []);
+      setAdminUnreadCount(Number(am.unreadCount || 0));
+      setAdminStaffLastReadId(Number(am.staffLastReadId || 0));
       if (!selectedThreadId) {
         if (navIntent?.open === 'pending_chat') {
           setSelectedThreadId('admin_dm', false);
-        } else if (t.threads.length > 0) {
-          const initialId = navIntent?.threadId ? navIntent.threadId : t.threads[0].assignmentId;
-          setSelectedThreadId(initialId, false);
-        } else {
-          setSelectedThreadId('admin_dm', false);
+        } else if (navIntent?.open === 'chat' && navIntent?.threadId) {
+          setSelectedThreadId(navIntent.threadId, false);
         }
       }
     } finally {
@@ -112,7 +124,7 @@ export default function ParticipantView({
     } else if (navIntent.open === 'pending_chat') {
       setLocalTab('chat');
       setLocalThreadId('admin_dm');
-      loadAdminMessages();
+      loadAdminMessages(true);
     } else if (navIntent.open === 'matches') {
       setLocalTab('matches');
       loadData();
@@ -124,18 +136,31 @@ export default function ParticipantView({
   };
 
   useEffect(() => {
+    const isAdminDmOpen = tab === 'chat' && selectedThreadId === 'admin_dm';
     const unsub = subscribeAppEvents({
       onMessage: () => refreshThreads(),
-      onPreApprovalMessage: () => loadAdminMessages(),
+      onPreApprovalMessage: () => loadAdminMessages(isAdminDmOpen),
+      onReadReceipt: (ev) => {
+        if (ev?.type === 'circle_participant') {
+          refreshThreads();
+        } else if (ev?.type === 'dm_member') {
+          loadAdminMessages(false);
+        } else if (ev?.type === 'dm_staff') {
+          setAdminStaffLastReadId((prev) => Math.max(prev, Number(ev.lastReadMessageId || 0)));
+        }
+      },
     });
     return unsub;
-  }, []);
+  }, [tab, selectedThreadId]);
 
   const lastAdminMsgId =
     adminMessages.length > 0 ? adminMessages[adminMessages.length - 1].id : null;
 
   useEffect(() => {
     if (tab !== 'chat' || selectedThreadId !== 'admin_dm') return;
+    if (adminUnreadCount > 0 || adminMessages.length > 0) {
+      markAdminMessagesRead();
+    }
     requestAnimationFrame(() => {
       if (adminMsgListRef.current) {
         adminMsgListRef.current.scrollTop = adminMsgListRef.current.scrollHeight;
@@ -158,7 +183,7 @@ export default function ParticipantView({
         body: { body: clean },
       });
       setAdminReplyText('');
-      await loadAdminMessages();
+      await loadAdminMessages(true);
     } catch (err) {
       setAdminChatErr(err.message);
     } finally {
@@ -236,14 +261,22 @@ export default function ParticipantView({
           <Gift size={17} />
           قرعتي والهدايا ({matchesData.matches.length})
         </button>
-        <button
-          type="button"
-          className={`subtab ${tab === 'chat' ? 'active' : ''}`}
-          onClick={() => setTab('chat')}
-        >
-          <MessageCircle size={17} />
-          الشات والمحادثات ({threads.length + 1})
-        </button>
+        {(() => {
+          const totalUnread =
+            threads.reduce((sum, t) => sum + Number(t.unreadCount || 0), 0) +
+            Number(adminUnreadCount || 0);
+          return (
+            <button
+              type="button"
+              className={`subtab ${tab === 'chat' ? 'active' : ''}`}
+              onClick={() => setTab('chat')}
+            >
+              <MessageCircle size={17} />
+              الشات والمحادثات ({threads.length + 1})
+              {totalUnread > 0 && <span className="unread-badge">{totalUnread} جديد</span>}
+            </button>
+          );
+        })()}
         <button
           type="button"
           className={`subtab ${tab === 'profile' ? 'active' : ''}`}
@@ -436,32 +469,54 @@ export default function ParticipantView({
         });
 
         return (
-          <div className="chat-layout">
+          <div className={`chat-layout ${selectedThreadId ? 'has-selection' : 'no-selection'}`}>
             <div className="thread-list">
               {combinedThreads.map((item) => {
                 if (item.kind === 'admin_dm') {
+                  const isAdminUnread = Number(adminUnreadCount || 0) > 0;
                   return (
                     <button
                       type="button"
                       key="admin_dm"
-                      className={`thread-item ${selectedThreadId === 'admin_dm' ? 'active' : ''}`}
+                      className={`thread-item ${selectedThreadId === 'admin_dm' ? 'active' : ''} ${
+                        isAdminUnread ? 'unread' : ''
+                      }`}
                       onClick={() => setSelectedThreadId('admin_dm')}
                     >
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-                        <strong style={{ fontSize: '0.94rem', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, marginBottom: 4 }}>
+                        <strong style={{ fontSize: '0.94rem', fontWeight: isAdminUnread ? 900 : 700, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                           <Shield size={15} color="#c81e32" />
                           إدارة Secret Santa 🎅
                         </strong>
-                        <span className="badge badge-admin" style={{ fontSize: '0.7rem' }}>
-                          الإدارة
-                        </span>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                          {isAdminUnread ? (
+                            <span className="unread-badge">{adminUnreadCount} جديد</span>
+                          ) : adminMessages.length > 0 ? (
+                            <span style={{ fontSize: '0.72rem', color: 'var(--emerald)', fontWeight: 700 }}>
+                              ✓ مقروء
+                            </span>
+                          ) : null}
+                          <span className="badge badge-admin" style={{ fontSize: '0.7rem' }}>
+                            الإدارة
+                          </span>
+                        </div>
                       </div>
                       <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginBottom: 4 }}>
                         تواصل مباشر مع إدارة اللعبة
                       </div>
                       {lastAdminMsg ? (
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
-                          <div style={{ fontSize: '0.82rem', color: '#333', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                          <div
+                            className="thread-preview"
+                            style={{
+                              fontSize: '0.82rem',
+                              color: isAdminUnread ? 'var(--text-dark)' : '#555',
+                              fontWeight: isAdminUnread ? 700 : 400,
+                              whiteSpace: 'nowrap',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                            }}
+                          >
                             <strong>{lastAdminMsg.display_sender_name}:</strong> {lastAdminMsg.body}
                           </div>
                           <span style={{ fontSize: '0.72rem', color: '#888', flexShrink: 0 }}>
@@ -478,25 +533,47 @@ export default function ParticipantView({
                 }
 
                 const t = item.thread;
+                const isThreadUnread = Number(t.unreadCount || 0) > 0;
                 return (
                   <button
                     type="button"
                     key={t.assignmentId}
-                    className={`thread-item ${selectedThreadId === t.assignmentId ? 'active' : ''}`}
+                    className={`thread-item ${selectedThreadId === t.assignmentId ? 'active' : ''} ${
+                      isThreadUnread ? 'unread' : ''
+                    }`}
                     onClick={() => setSelectedThreadId(t.assignmentId)}
                   >
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-                      <strong style={{ fontSize: '0.94rem' }}>{t.title}</strong>
-                      <span className="badge badge-approved" style={{ fontSize: '0.7rem' }}>
-                        {t.groupName}
-                      </span>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, marginBottom: 4 }}>
+                      <strong style={{ fontSize: '0.94rem', fontWeight: isThreadUnread ? 900 : 700 }}>{t.title}</strong>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                        {isThreadUnread ? (
+                          <span className="unread-badge">{t.unreadCount} جديد</span>
+                        ) : t.messageCount > 0 ? (
+                          <span style={{ fontSize: '0.72rem', color: 'var(--emerald)', fontWeight: 700 }}>
+                            ✓ مقروء
+                          </span>
+                        ) : null}
+                        <span className="badge badge-approved" style={{ fontSize: '0.7rem' }}>
+                          {t.groupName}
+                        </span>
+                      </div>
                     </div>
                     <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginBottom: 4 }}>
                       {t.subtitle}
                     </div>
                     {t.lastMessage ? (
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
-                        <div style={{ fontSize: '0.82rem', color: '#333', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                        <div
+                          className="thread-preview"
+                          style={{
+                            fontSize: '0.82rem',
+                            color: isThreadUnread ? 'var(--text-dark)' : '#555',
+                            fontWeight: isThreadUnread ? 700 : 400,
+                            whiteSpace: 'nowrap',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                          }}
+                        >
                           <strong>{t.lastMessage.display_sender_name}:</strong> {t.lastMessage.body}
                         </div>
                         <span style={{ fontSize: '0.72rem', color: '#888', flexShrink: 0 }}>
@@ -546,14 +623,35 @@ export default function ParticipantView({
                       </p>
                     </div>
                   ) : (
-                    adminMessages.map((m) => (
-                      <div key={m.id} className={`msg-row ${m.is_mine ? 'mine' : 'other'}`}>
-                        <div className="msg-sender">
-                          {m.display_sender_name} • {formatTime(m.created_at)}
-                        </div>
-                        <div className="msg-bubble">{m.body}</div>
-                      </div>
-                    ))
+                    (() => {
+                      const mineMsgs = adminMessages.filter((msg) => msg.is_mine);
+                      const lastMineId = mineMsgs.length > 0 ? mineMsgs[mineMsgs.length - 1].id : null;
+                      return adminMessages.map((m) => {
+                        const showReceipt = m.is_mine && m.id === lastMineId;
+                        const isReadByStaff = Number(m.id) <= Number(adminStaffLastReadId || 0);
+                        return (
+                          <div key={m.id} className={`msg-row ${m.is_mine ? 'mine' : 'other'}`}>
+                            <div className="msg-sender">
+                              {m.display_sender_name} • {formatTime(m.created_at)}
+                            </div>
+                            <div className="msg-bubble">{m.body}</div>
+                            {showReceipt && (
+                              <div
+                                style={{
+                                  fontSize: '0.72rem',
+                                  marginTop: 2,
+                                  color: isReadByStaff ? 'var(--emerald)' : 'var(--text-muted)',
+                                  fontWeight: isReadByStaff ? 700 : 500,
+                                  textAlign: 'left',
+                                }}
+                              >
+                                {isReadByStaff ? '✓✓ قرأتها الإدارة' : '✓ أُرسلت — لم تُفتح بعد'}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      });
+                    })()
                   )}
                 </div>
 
@@ -585,6 +683,7 @@ export default function ParticipantView({
               <ChatRoom
                 assignmentId={selectedThreadId}
                 mode="participant"
+                onRead={refreshThreads}
                 onMessageSent={refreshThreads}
                 onBack={handleChatBack}
               />

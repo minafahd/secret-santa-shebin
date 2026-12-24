@@ -82,6 +82,43 @@ function broadcastAssignmentMessage(assignmentId) {
   broadcastEventToUsers(targetUserIds, 'message', { assignmentId: Number(assignmentId) });
 }
 
+function getReadCursor(scope, threadId, viewerId = 0) {
+  const row = db
+    .prepare(
+      'SELECT last_read_message_id FROM chat_read_cursors WHERE scope = ? AND thread_id = ? AND viewer_id = ?'
+    )
+    .get(scope, Number(threadId), Number(viewerId));
+  return Number(row?.last_read_message_id || 0);
+}
+
+function setReadCursorUpTo(scope, threadId, viewerId = 0, msgId = 0) {
+  const nextId = Number(msgId || 0);
+  if (nextId <= 0) return getReadCursor(scope, threadId, viewerId);
+  db.prepare(
+    `INSERT INTO chat_read_cursors (scope, thread_id, viewer_id, last_read_message_id, updated_at)
+     VALUES (?, ?, ?, ?, datetime('now'))
+     ON CONFLICT(scope, thread_id, viewer_id)
+     DO UPDATE SET
+       last_read_message_id = MAX(chat_read_cursors.last_read_message_id, excluded.last_read_message_id),
+       updated_at = datetime('now')`
+  ).run(scope, Number(threadId), Number(viewerId), nextId);
+  return getReadCursor(scope, threadId, viewerId);
+}
+
+function getStaffUserIds() {
+  return db
+    .prepare("SELECT id FROM users WHERE role IN ('admin', 'chat_mod') AND status = 'approved'")
+    .all()
+    .map((r) => r.id);
+}
+
+function getAdminUserIds() {
+  return db
+    .prepare("SELECT id FROM users WHERE role = 'admin' AND status = 'approved'")
+    .all()
+    .map((r) => r.id);
+}
+
 function formatUser(row) {
   if (!row) return null;
   return {
@@ -382,11 +419,20 @@ router.get('/chat/threads', requireAuth, requireApproved, (req, res) => {
   const countMsgStmt = db.prepare(
     'SELECT COUNT(*) AS cnt FROM messages WHERE assignment_id = ?'
   );
+  const unreadParticipantStmt = db.prepare(
+    'SELECT COUNT(*) AS cnt FROM messages WHERE assignment_id = ? AND sender_user_id != ? AND id > ?'
+  );
 
   const threads = rows.map((row) => {
     const isGiver = row.giver_id === req.user.id;
     const lastRaw = lastMsgStmt.get(row.assignment_id);
     const messageCount = countMsgStmt.get(row.assignment_id).cnt;
+    const myLastReadId = getReadCursor('circle_participant', row.assignment_id, req.user.id);
+    const partnerId = isGiver ? row.receiver_id : row.giver_id;
+    const partnerLastReadId = getReadCursor('circle_participant', row.assignment_id, partnerId);
+    const unreadCount = Number(
+      unreadParticipantStmt.get(row.assignment_id, req.user.id, myLastReadId)?.cnt || 0
+    );
 
     let lastMessage = null;
     if (lastRaw) {
@@ -416,6 +462,9 @@ router.get('/chat/threads', requireAuth, requireApproved, (req, res) => {
       partnerName: isGiver ? row.receiver_name : 'Secret Santa',
       partnerWishlist: isGiver ? parseWishlist(row.receiver_wishlist) : null,
       messageCount,
+      unreadCount,
+      myLastReadId,
+      partnerLastReadId,
       lastMessage,
     };
   });
@@ -457,7 +506,35 @@ router.get('/chat/threads/:assignmentId/messages', requireAuth, requireApproved,
     .prepare('SELECT * FROM messages WHERE assignment_id = ? ORDER BY id ASC')
     .all(assignmentId);
 
+  const maxMsgId = rawMessages.length > 0 ? rawMessages[rawMessages.length - 1].id : 0;
+  if (req.query.markRead === '1' && maxMsgId > 0) {
+    if (mode === 'admin') {
+      setReadCursorUpTo('circle_staff', assignmentId, 0, maxMsgId);
+      broadcastEventToUsers(
+        new Set([assignment.giver_id, assignment.receiver_id, ...getStaffUserIds()]),
+        'read_receipt',
+        { type: 'circle_staff', assignmentId, lastReadMessageId: maxMsgId }
+      );
+    } else {
+      setReadCursorUpTo('circle_participant', assignmentId, req.user.id, maxMsgId);
+      broadcastEventToUsers(
+        new Set([assignment.giver_id, assignment.receiver_id, ...getStaffUserIds()]),
+        'read_receipt',
+        { type: 'circle_participant', assignmentId, readerId: req.user.id, lastReadMessageId: maxMsgId }
+      );
+    }
+  }
+
   const messages = projectMessages(rawMessages, req.user.id, assignment, mode, revealOwnSanta);
+  const staffLastReadId = getReadCursor('circle_staff', assignmentId, 0);
+  const giverLastReadId = getReadCursor('circle_participant', assignmentId, assignment.giver_id);
+  const receiverLastReadId = getReadCursor('circle_participant', assignmentId, assignment.receiver_id);
+  const partnerLastReadId =
+    mode === 'participant'
+      ? req.user.id === assignment.giver_id
+        ? receiverLastReadId
+        : giverLastReadId
+      : Math.max(giverLastReadId, receiverLastReadId);
 
   let threadMeta;
   if (mode === 'admin') {
@@ -483,7 +560,65 @@ router.get('/chat/threads/:assignmentId/messages', requireAuth, requireApproved,
     };
   }
 
-  res.json({ thread: threadMeta, messages });
+  res.json({
+    thread: threadMeta,
+    messages,
+    partnerLastReadId,
+    giverLastReadId,
+    receiverLastReadId,
+    staffLastReadId,
+  });
+});
+
+router.post('/chat/threads/:assignmentId/read', requireAuth, requireApproved, (req, res) => {
+  const assignmentId = Number(req.params.assignmentId);
+  const mode = req.body?.mode === 'admin' ? 'admin' : 'participant';
+
+  const assignment = db
+    .prepare(
+      `SELECT ca.id, ca.giver_id, ca.receiver_id, g.status AS group_status
+       FROM circle_assignments ca
+       JOIN groups g ON g.id = ca.group_id
+       WHERE ca.id = ?`
+    )
+    .get(assignmentId);
+
+  if (!assignment || assignment.group_status !== 'published') {
+    return res.status(404).json({ error: 'المحادثة غير موجودة أو لم يتم نشر السيركل بعد' });
+  }
+
+  if (mode === 'admin') {
+    if (req.user.role !== 'admin' && req.user.role !== 'chat_mod') {
+      return res.status(403).json({ error: 'صلاحية الأدمن أو مسؤول الشات مطلوبة' });
+    }
+  } else if (req.user.id !== assignment.giver_id && req.user.id !== assignment.receiver_id) {
+    return res.status(403).json({ error: 'غير مصرح لك بالوصول لهذه المحادثة' });
+  }
+
+  const maxId = Number(
+    db.prepare('SELECT COALESCE(MAX(id), 0) AS max_id FROM messages WHERE assignment_id = ?').get(assignmentId)
+      ?.max_id || 0
+  );
+
+  if (maxId > 0) {
+    if (mode === 'admin') {
+      setReadCursorUpTo('circle_staff', assignmentId, 0, maxId);
+      broadcastEventToUsers(
+        new Set([assignment.giver_id, assignment.receiver_id, ...getStaffUserIds()]),
+        'read_receipt',
+        { type: 'circle_staff', assignmentId, lastReadMessageId: maxId }
+      );
+    } else {
+      setReadCursorUpTo('circle_participant', assignmentId, req.user.id, maxId);
+      broadcastEventToUsers(
+        new Set([assignment.giver_id, assignment.receiver_id, ...getStaffUserIds()]),
+        'read_receipt',
+        { type: 'circle_participant', assignmentId, readerId: req.user.id, lastReadMessageId: maxId }
+      );
+    }
+  }
+
+  res.json({ ok: true, lastReadMessageId: maxId });
 });
 
 router.post('/chat/threads/:assignmentId/messages', requireAuth, requireApproved, (req, res) => {
@@ -535,6 +670,11 @@ router.post('/chat/threads/:assignmentId/messages', requireAuth, requireApproved
     .run(assignmentId, req.user.id, senderRole, cleanBody);
 
   const inserted = db.prepare('SELECT * FROM messages WHERE id = ?').get(result.lastInsertRowid);
+  if (viewMode === 'admin') {
+    setReadCursorUpTo('circle_staff', assignmentId, 0, result.lastInsertRowid);
+  } else {
+    setReadCursorUpTo('circle_participant', assignmentId, req.user.id, result.lastInsertRowid);
+  }
   const [projected] = projectMessages([inserted], req.user.id, assignment, viewMode, true);
 
   broadcastAssignmentMessage(assignmentId);
@@ -606,7 +746,44 @@ router.get('/my/admin-messages', requireAuth, (req, res) => {
        ORDER BY pm.id ASC`
     )
     .all(req.user.id);
-  res.json({ messages: formatPreApprovalMessages(rows, 'user', req.user.name) });
+
+  const maxId = rows.length > 0 ? rows[rows.length - 1].id : 0;
+  if (req.query.markRead === '1' && maxId > 0) {
+    setReadCursorUpTo('dm_member', req.user.id, 0, maxId);
+    broadcastEventToUsers(
+      new Set([req.user.id, ...getAdminUserIds()]),
+      'read_receipt',
+      { type: 'dm_member', userId: req.user.id, lastReadMessageId: maxId }
+    );
+  }
+
+  const memberLastReadId = getReadCursor('dm_member', req.user.id, 0);
+  const staffLastReadId = getReadCursor('dm_staff', req.user.id, 0);
+  const unreadCount = rows.filter((m) => m.sender_role === 'admin' && m.id > memberLastReadId).length;
+
+  res.json({
+    messages: formatPreApprovalMessages(rows, 'user', req.user.name),
+    unreadCount,
+    memberLastReadId,
+    staffLastReadId,
+  });
+});
+
+router.post('/my/admin-messages/read', requireAuth, (req, res) => {
+  const maxId = Number(
+    db
+      .prepare('SELECT COALESCE(MAX(id), 0) AS max_id FROM pre_approval_messages WHERE user_id = ?')
+      .get(req.user.id)?.max_id || 0
+  );
+  if (maxId > 0) {
+    setReadCursorUpTo('dm_member', req.user.id, 0, maxId);
+    broadcastEventToUsers(
+      new Set([req.user.id, ...getAdminUserIds()]),
+      'read_receipt',
+      { type: 'dm_member', userId: req.user.id, lastReadMessageId: maxId }
+    );
+  }
+  res.json({ ok: true, lastReadMessageId: maxId });
 });
 
 router.post('/my/admin-messages', requireAuth, (req, res) => {
@@ -623,6 +800,7 @@ router.post('/my/admin-messages', requireAuth, (req, res) => {
       "INSERT INTO pre_approval_messages (user_id, sender_user_id, sender_role, body) VALUES (?, ?, 'user', ?)"
     )
     .run(req.user.id, req.user.id, cleanBody);
+  setReadCursorUpTo('dm_member', req.user.id, 0, ins.lastInsertRowid);
 
   const inserted = db
     .prepare(
@@ -657,16 +835,36 @@ router.get('/admin/users', requireAuth, requireAdmin, (req, res) => {
   const rows = db
     .prepare(
       `SELECT u.*,
-              (SELECT COUNT(*) FROM pre_approval_messages pm WHERE pm.user_id = u.id) AS pre_message_count
+              (SELECT COUNT(*) FROM pre_approval_messages pm WHERE pm.user_id = u.id) AS pre_message_count,
+              (SELECT COUNT(*) FROM pre_approval_messages pm WHERE pm.user_id = u.id AND pm.sender_role = 'admin') AS admin_sent_count,
+              COALESCE((SELECT last_read_message_id FROM chat_read_cursors c WHERE c.scope = 'dm_staff' AND c.thread_id = u.id AND c.viewer_id = 0), 0) AS staff_last_read_id,
+              COALESCE((SELECT last_read_message_id FROM chat_read_cursors c WHERE c.scope = 'dm_member' AND c.thread_id = u.id AND c.viewer_id = 0), 0) AS member_last_read_id
        FROM users u
        ORDER BY CASE u.status WHEN 'pending' THEN 0 WHEN 'approved' THEN 1 ELSE 2 END, u.id DESC`
     )
     .all();
+
+  const unreadFromUserStmt = db.prepare(
+    "SELECT COUNT(*) AS cnt FROM pre_approval_messages WHERE user_id = ? AND sender_role = 'user' AND id > ?"
+  );
+  const unreadByUserStmt = db.prepare(
+    "SELECT COUNT(*) AS cnt FROM pre_approval_messages WHERE user_id = ? AND sender_role = 'admin' AND id > ?"
+  );
+
   res.json({
-    users: rows.map((r) => ({
-      ...formatUser(r),
-      pre_message_count: Number(r.pre_message_count || 0),
-    })),
+    users: rows.map((r) => {
+      const staffCursor = Number(r.staff_last_read_id || 0);
+      const memberCursor = Number(r.member_last_read_id || 0);
+      const unreadFromUser = Number(unreadFromUserStmt.get(r.id, staffCursor)?.cnt || 0);
+      const unreadByUser = Number(unreadByUserStmt.get(r.id, memberCursor)?.cnt || 0);
+      return {
+        ...formatUser(r),
+        pre_message_count: Number(r.pre_message_count || 0),
+        admin_sent_count: Number(r.admin_sent_count || 0),
+        unread_from_user: unreadFromUser,
+        unread_by_user: unreadByUser,
+      };
+    }),
   });
 });
 
@@ -685,10 +883,47 @@ router.get('/admin/users/:id/messages', requireAuth, requireAdmin, (req, res) =>
     )
     .all(targetId);
 
+  const maxId = rows.length > 0 ? rows[rows.length - 1].id : 0;
+  if (req.query.markRead === '1' && maxId > 0) {
+    setReadCursorUpTo('dm_staff', targetId, 0, maxId);
+    broadcastEventToUsers(
+      new Set([targetId, ...getAdminUserIds()]),
+      'read_receipt',
+      { type: 'dm_staff', userId: targetId, lastReadMessageId: maxId }
+    );
+  }
+
+  const staffLastReadId = getReadCursor('dm_staff', targetId, 0);
+  const memberLastReadId = getReadCursor('dm_member', targetId, 0);
+
   res.json({
     user: formatUser(targetUser),
     messages: formatPreApprovalMessages(rows, 'admin', targetUser.name),
+    staffLastReadId,
+    memberLastReadId,
   });
+});
+
+router.post('/admin/users/:id/messages/read', requireAuth, requireAdmin, (req, res) => {
+  const targetId = Number(req.params.id);
+  const targetUser = db.prepare('SELECT id FROM users WHERE id = ?').get(targetId);
+  if (!targetUser) return res.status(404).json({ error: 'المستخدم غير موجود' });
+
+  const maxId = Number(
+    db
+      .prepare('SELECT COALESCE(MAX(id), 0) AS max_id FROM pre_approval_messages WHERE user_id = ?')
+      .get(targetId)?.max_id || 0
+  );
+  if (maxId > 0) {
+    setReadCursorUpTo('dm_staff', targetId, 0, maxId);
+    broadcastEventToUsers(
+      new Set([targetId, ...getAdminUserIds()]),
+      'read_receipt',
+      { type: 'dm_staff', userId: targetId, lastReadMessageId: maxId }
+    );
+  }
+
+  res.json({ ok: true, lastReadMessageId: maxId });
 });
 
 router.post('/admin/users/:id/messages', requireAuth, requireAdmin, (req, res) => {
@@ -709,6 +944,7 @@ router.post('/admin/users/:id/messages', requireAuth, requireAdmin, (req, res) =
       "INSERT INTO pre_approval_messages (user_id, sender_user_id, sender_role, body) VALUES (?, ?, 'admin', ?)"
     )
     .run(targetId, req.user.id, cleanBody);
+  setReadCursorUpTo('dm_staff', targetId, 0, ins.lastInsertRowid);
 
   const inserted = db
     .prepare(
@@ -738,6 +974,9 @@ router.delete('/admin/users/:id/messages', requireAuth, requireAdmin, (req, res)
   if (!targetUser) return res.status(404).json({ error: 'المستخدم غير موجود' });
 
   const result = db.prepare('DELETE FROM pre_approval_messages WHERE user_id = ?').run(targetId);
+  db.prepare(
+    "DELETE FROM chat_read_cursors WHERE scope IN ('dm_staff', 'dm_member') AND thread_id = ?"
+  ).run(targetId);
   broadcastPreApprovalMessage(targetId);
   res.json({ ok: true, deletedCount: Number(result.changes || 0) });
 });
@@ -1635,12 +1874,17 @@ router.get('/admin/chats', requireAuth, requireChatModerator, (req, res) => {
   const countMsgStmt = db.prepare(
     'SELECT COUNT(*) AS cnt FROM messages WHERE assignment_id = ?'
   );
+  const unreadStaffStmt = db.prepare(
+    "SELECT COUNT(*) AS cnt FROM messages WHERE assignment_id = ? AND sender_role != 'santa_claus' AND id > ?"
+  );
 
   const threads = rows.map((row) => {
     const isSelfReceiver = req.user.id === row.receiver_id;
     const reveal = !isSelfReceiver || revealIds.has(row.assignment_id);
     const lastRaw = lastMsgStmt.get(row.assignment_id);
     const messageCount = countMsgStmt.get(row.assignment_id).cnt;
+    const staffLastReadId = getReadCursor('circle_staff', row.assignment_id, 0);
+    const unreadCount = Number(unreadStaffStmt.get(row.assignment_id, staffLastReadId)?.cnt || 0);
 
     let lastMessage = null;
     if (lastRaw) {
@@ -1657,6 +1901,8 @@ router.get('/admin/chats', requireAuth, requireChatModerator, (req, res) => {
       giverName: reveal ? row.giver_name : 'Secret Santa (مخفي لحمايتك)',
       receiverName: row.receiver_name,
       messageCount,
+      unreadCount,
+      staffLastReadId,
       lastMessage,
     };
   });
