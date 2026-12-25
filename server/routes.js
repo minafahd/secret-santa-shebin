@@ -71,15 +71,31 @@ function broadcastEventToUsers(userIds, eventName, dataObj) {
 
 function broadcastAssignmentMessage(assignmentId) {
   const assignment = db
-    .prepare('SELECT id, giver_id, receiver_id FROM circle_assignments WHERE id = ?')
+    .prepare('SELECT id, group_id, giver_id, receiver_id FROM circle_assignments WHERE id = ?')
     .get(assignmentId);
   if (!assignment) return;
 
-  const admins = db
-    .prepare("SELECT id FROM users WHERE role IN ('admin', 'chat_mod') AND status = 'approved'")
-    .all();
-  const targetUserIds = new Set([assignment.giver_id, assignment.receiver_id, ...admins.map((a) => a.id)]);
+  const staffRows = db
+    .prepare(
+      `SELECT u.id
+       FROM users u
+       WHERE u.role IN ('admin', 'chat_mod')
+         AND u.status = 'approved'
+         AND NOT EXISTS (
+           SELECT 1 FROM group_members gm WHERE gm.group_id = ? AND gm.user_id = u.id
+         )`
+    )
+    .all(assignment.group_id);
+  const targetUserIds = new Set([assignment.giver_id, assignment.receiver_id, ...staffRows.map((a) => a.id)]);
   broadcastEventToUsers(targetUserIds, 'message', { assignmentId: Number(assignmentId) });
+}
+
+function isUserInGroup(userId, groupId) {
+  return Boolean(
+    db
+      .prepare('SELECT 1 FROM group_members WHERE user_id = ? AND group_id = ?')
+      .get(Number(userId), Number(groupId))
+  );
 }
 
 function getReadCursor(scope, threadId, viewerId = 0) {
@@ -497,6 +513,11 @@ router.get('/chat/threads/:assignmentId/messages', requireAuth, requireApproved,
     if (req.user.role !== 'admin' && req.user.role !== 'chat_mod') {
       return res.status(403).json({ error: 'صلاحية الأدمن أو مسؤول الشات مطلوبة' });
     }
+    if (isUserInGroup(req.user.id, assignment.group_id)) {
+      return res.status(403).json({
+        error: 'لحماية سرية هديتك، لا يمكنك عرض محادثات المجموعة التي تشارك فيها من غرفة Santa Claus',
+      });
+    }
   } else if (req.user.id !== assignment.giver_id && req.user.id !== assignment.receiver_id) {
     return res.status(403).json({ error: 'غير مصرح لك بالوصول لهذه المحادثة' });
   }
@@ -574,7 +595,7 @@ router.post('/chat/threads/:assignmentId/read', requireAuth, requireApproved, (r
 
   const assignment = db
     .prepare(
-      `SELECT ca.id, ca.giver_id, ca.receiver_id, g.status AS group_status
+      `SELECT ca.id, ca.group_id, ca.giver_id, ca.receiver_id, g.status AS group_status
        FROM circle_assignments ca
        JOIN groups g ON g.id = ca.group_id
        WHERE ca.id = ?`
@@ -588,6 +609,11 @@ router.post('/chat/threads/:assignmentId/read', requireAuth, requireApproved, (r
   if (mode === 'admin') {
     if (req.user.role !== 'admin' && req.user.role !== 'chat_mod') {
       return res.status(403).json({ error: 'صلاحية الأدمن أو مسؤول الشات مطلوبة' });
+    }
+    if (isUserInGroup(req.user.id, assignment.group_id)) {
+      return res.status(403).json({
+        error: 'لحماية سرية هديتك، لا يمكنك الوصول لمحادثات المجموعة التي تشارك فيها كـ Santa Claus',
+      });
     }
   } else if (req.user.id !== assignment.giver_id && req.user.id !== assignment.receiver_id) {
     return res.status(403).json({ error: 'غير مصرح لك بالوصول لهذه المحادثة' });
@@ -633,7 +659,7 @@ router.post('/chat/threads/:assignmentId/messages', requireAuth, requireApproved
 
   const assignment = db
     .prepare(
-      `SELECT ca.id, ca.giver_id, ca.receiver_id, g.status AS group_status,
+      `SELECT ca.id, ca.group_id, ca.giver_id, ca.receiver_id, g.status AS group_status,
               gu.name AS giver_name, ru.name AS receiver_name
        FROM circle_assignments ca
        JOIN groups g ON g.id = ca.group_id
@@ -653,6 +679,11 @@ router.post('/chat/threads/:assignmentId/messages', requireAuth, requireApproved
   if (viewMode === 'admin') {
     if (req.user.role !== 'admin' && req.user.role !== 'chat_mod') {
       return res.status(403).json({ error: 'صلاحية الأدمن أو مسؤول الشات مطلوبة للإرسال باسم Santa Claus' });
+    }
+    if (isUserInGroup(req.user.id, assignment.group_id)) {
+      return res.status(403).json({
+        error: 'لحماية سرية هديتك، لا يمكنك المشاركة كـ Santa Claus في المجموعة التي تشارك فيها',
+      });
     }
     senderRole = 'santa_claus';
   } else if (req.user.id === assignment.giver_id) {
@@ -1848,9 +1879,29 @@ router.get('/admin/chats', requireAuth, requireChatModerator, (req, res) => {
       .filter(Boolean)
   );
 
+  const hasHiddenOwnGroup = Boolean(
+    db
+      .prepare(
+        `SELECT 1
+         FROM group_members gm
+         JOIN groups g ON g.id = gm.group_id
+         WHERE gm.user_id = ? AND g.status = 'published'
+         LIMIT 1`
+      )
+      .get(req.user.id)
+  );
+
   const publishedGroups = db
-    .prepare("SELECT id, name FROM groups WHERE status = 'published' ORDER BY id DESC")
-    .all();
+    .prepare(
+      `SELECT g.id, g.name
+       FROM groups g
+       WHERE g.status = 'published'
+         AND NOT EXISTS (
+           SELECT 1 FROM group_members gm WHERE gm.group_id = g.id AND gm.user_id = ?
+         )
+       ORDER BY g.id DESC`
+    )
+    .all(req.user.id);
 
   const rows = db
     .prepare(
@@ -1862,9 +1913,12 @@ router.get('/admin/chats', requireAuth, requireChatModerator, (req, res) => {
        JOIN users gu ON gu.id = ca.giver_id
        JOIN users ru ON ru.id = ca.receiver_id
        WHERE g.status = 'published'
+         AND NOT EXISTS (
+           SELECT 1 FROM group_members gm WHERE gm.group_id = g.id AND gm.user_id = ?
+         )
        ORDER BY COALESCE((SELECT MAX(m.id) FROM messages m WHERE m.assignment_id = ca.id), 0) DESC, g.id DESC, ca.position ASC`
     )
-    .all();
+    .all(req.user.id);
 
   const lastMsgStmt = db.prepare(
     'SELECT * FROM messages WHERE assignment_id = ? ORDER BY id DESC LIMIT 1'
@@ -1905,7 +1959,7 @@ router.get('/admin/chats', requireAuth, requireChatModerator, (req, res) => {
     };
   });
 
-  res.json({ threads, groups: publishedGroups });
+  res.json({ threads, groups: publishedGroups, hasHiddenOwnGroup });
 });
 
 // ---------------------------------------------------------------------------

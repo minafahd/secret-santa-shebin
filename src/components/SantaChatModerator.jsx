@@ -13,6 +13,7 @@ export default function SantaChatModerator({
 }) {
   const [threads, setThreads] = useState([]);
   const [groups, setGroups] = useState([]);
+  const [hasHiddenOwnGroup, setHasHiddenOwnGroup] = useState(false);
   const [localThreadId, setLocalThreadId] = useState(null);
   const [revealedIds, setRevealedIds] = useState([]);
   const [groupFilter, setGroupFilter] = useState('all');
@@ -31,6 +32,7 @@ export default function SantaChatModerator({
       const res = await apiRequest(`/admin/chats?revealIds=${revealedIds.join(',')}`);
       setThreads(res.threads || []);
       setGroups(res.groups || []);
+      setHasHiddenOwnGroup(Boolean(res.hasHiddenOwnGroup));
       setError('');
       if (navIntent?.open === 'santa_chat' && navIntent?.threadId && !selectedThreadId) {
         selectThread(navIntent.threadId, false);
@@ -57,6 +59,7 @@ export default function SantaChatModerator({
         .then((res) => {
           setThreads(res.threads || []);
           setGroups(res.groups || []);
+          setHasHiddenOwnGroup(Boolean(res.hasHiddenOwnGroup));
         })
         .catch(() => {});
     };
@@ -90,13 +93,18 @@ export default function SantaChatModerator({
   return (
     <div>
       {error && <div className="alert alert-error">{error}</div>}
+      {hasHiddenOwnGroup && (
+        <div className="alert alert-info">
+          🛡️ <strong>حماية سرية هديتك:</strong> محادثات المجموعة التي تشارك فيها مخفية من غرفة Santa Claus، ويمكنك لعب لعبتك الخاصة بشكل طبيعي من <strong>«لعبتي والشات»</strong>.
+        </div>
+      )}
 
       <div className="card" style={{ marginBottom: 16, padding: 14 }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
           <div>
             <strong>🎅 غرفة Santa Claus للشات:</strong>{' '}
             <span style={{ fontSize: '0.88rem', color: 'var(--text-muted)' }}>
-              تقدر تدخل أي محادثة بين الطرفين وتفتح حوار أو تبعت تلميحات باسم <strong>Santa Claus</strong> (جميع مسؤولي الشات والأدمن يظهرون بنفس اسم Santa Claus).
+              تقدر تدخل أي محادثة في المجموعات الأخرى (باستثناء المجموعة اللي إنت مشترك فيها) وتفتح حوار باسم <strong>Santa Claus</strong>.
             </span>
           </div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
