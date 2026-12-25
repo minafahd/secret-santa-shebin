@@ -138,20 +138,30 @@ export default function ChatRoom({
           )}
           <div style={{ minWidth: 0 }}>
             <div style={{ fontWeight: 800, fontSize: '1rem' }}>
-              {mode === 'admin' && thread
-                ? `${thread.giverName} ← ${thread.receiverName}`
-                : thread?.myRole === 'giver'
-                ? `هدية لـ ${thread.partnerName}`
-                : 'Secret Santa 🎁'}
+              {mode === 'admin' && thread ? (
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                  <bdi>{thread.giverName}</bdi>
+                  <span style={{ color: 'var(--crimson)', fontWeight: 900 }}>←</span>
+                  <bdi>{thread.receiverName}</bdi>
+                </span>
+              ) : thread?.myRole === 'giver' ? (
+                <>هدية لـ <bdi>{thread.partnerName}</bdi></>
+              ) : (
+                'Secret Santa 🎁'
+              )}
             </div>
             {thread && (
               <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
                 {mode === 'admin' && thread.groupName ? `${thread.groupName} • ` : ''}
-                {mode === 'admin'
-                  ? 'تشارك الآن باسم: Santa Claus 🎅'
-                  : thread.myRole === 'giver'
-                  ? 'رسائلك تظهر له باسم: Secret Santa'
-                  : 'رسائل السيكرت سانتا مخفية باسم: Secret Santa'}
+                {mode === 'admin' ? (
+                  <>
+                    <bdi>{thread.giverName}</bdi> هيجيب هدية لـ <bdi>{thread.receiverName}</bdi> • تشارك الآن باسم: Santa Claus 🎅
+                  </>
+                ) : thread.myRole === 'giver' ? (
+                  'رسائلك تظهر له باسم: Secret Santa'
+                ) : (
+                  'رسائل السيكرت سانتا مخفية باسم: Secret Santa'
+                )}
               </div>
             )}
           </div>

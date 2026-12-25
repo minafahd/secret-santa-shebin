@@ -1454,12 +1454,12 @@ export default function AdminPanel({
                             className={`circle-node ${picked.includes(c.giver_id) ? 'picked' : ''}`}
                             onClick={() => toggleSwapPick(g.id, c.giver_id)}
                           >
-                            {c.giver_name}
+                            <bdi>{c.giver_name}</bdi>
                           </button>
                           <span style={{ color: 'var(--crimson)', fontWeight: 900, fontSize: '1.1rem' }}>←</span>
                           {idx === g.circle.length - 1 && (
                             <span className="circle-node" style={{ opacity: 0.75, cursor: 'default' }}>
-                              {g.circle[0].giver_name} (نهاية الدائرة)
+                              <bdi>{g.circle[0].giver_name}</bdi> (نهاية الدائرة)
                             </span>
                           )}
                         </React.Fragment>
@@ -1540,8 +1540,14 @@ export default function AdminPanel({
                               {formatTime(b.created_at)}
                               {b.created_by_name ? ` • بواسطة ${b.created_by_name}` : ''}
                             </div>
-                            <div style={{ fontSize: '0.8rem', color: '#444', marginTop: 4, lineHeight: 1.5 }}>
-                              {b.ring.map((r) => r.name).join(' ← ')} ← {b.ring[0]?.name}
+                            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 4, fontSize: '0.8rem', color: '#444', marginTop: 4, lineHeight: 1.5 }}>
+                              {b.ring.map((r, rIdx) => (
+                                <React.Fragment key={r.id || rIdx}>
+                                  <bdi>{r.name}</bdi>
+                                  <span style={{ color: 'var(--crimson)', fontWeight: 800 }}>←</span>
+                                  {rIdx === b.ring.length - 1 && <bdi>{b.ring[0]?.name}</bdi>}
+                                </React.Fragment>
+                              ))}
                             </div>
                           </div>
                           <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>

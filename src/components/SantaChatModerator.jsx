@@ -171,11 +171,18 @@ export default function SantaChatModerator({
                   </div>
                   <div style={{ fontWeight: isUnread ? 900 : 700, fontSize: '0.92rem' }}>
                     {t.isSelfReceiver && !t.revealed ? (
-                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                        <EyeOff size={14} color="#c81e32" /> هديتك إنت ← {t.receiverName}
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+                        <EyeOff size={14} color="#c81e32" />
+                        <span>هديتك إنت</span>
+                        <span style={{ color: 'var(--crimson)', fontWeight: 900 }}>←</span>
+                        <bdi>{t.receiverName}</bdi>
                       </span>
                     ) : (
-                      `${t.giverName} ← ${t.receiverName}`
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+                        <bdi>{t.giverName}</bdi>
+                        <span style={{ color: 'var(--crimson)', fontWeight: 900 }}>←</span>
+                        <bdi>{t.receiverName}</bdi>
+                      </span>
                     )}
                   </div>
                   {t.lastMessage && (
