@@ -23,6 +23,8 @@ import {
   Save,
   History,
   RotateCcw,
+  Lock,
+  Unlock,
 } from 'lucide-react';
 import {
   apiRequest,
@@ -43,6 +45,7 @@ export default function AdminPanel({
   pushNav,
   replaceNav,
   popNavOrReplace,
+  onRegistrationChange,
 }) {
   const [localSubtab, setLocalSubtab] = useState('users'); // 'users' | 'groups' | 'chats'
   const subtab = navState?.adminSubtab ?? localSubtab;
@@ -67,6 +70,8 @@ export default function AdminPanel({
   const [deletingAnnId, setDeletingAnnId] = useState(null);
   const [chatThreadCount, setChatThreadCount] = useState(0);
   const [unreadChatCount, setUnreadChatCount] = useState(0);
+  const [registrationOpen, setRegistrationOpen] = useState(true);
+  const [togglingReg, setTogglingReg] = useState(false);
 
   const [copied, setCopied] = useState(false);
   const [notice, setNotice] = useState('');
@@ -126,6 +131,9 @@ export default function AdminPanel({
         apiRequest('/admin/announcements'),
       ]);
       setUsers(uRes.users);
+      if (uRes.registrationOpen !== undefined) {
+        setRegistrationOpen(Boolean(uRes.registrationOpen));
+      }
       setGroups(gRes.groups);
       const chatThreads = cRes.threads || [];
       setChatThreadCount(chatThreads.length);
@@ -224,6 +232,28 @@ export default function AdminPanel({
     setError('');
     setNotice(msg);
     setTimeout(() => setNotice(''), 4000);
+  };
+
+  const handleToggleRegistration = async () => {
+    setError('');
+    setTogglingReg(true);
+    try {
+      const res = await apiRequest('/admin/settings/registration', {
+        method: 'POST',
+        body: { open: !registrationOpen },
+      });
+      setRegistrationOpen(Boolean(res.registrationOpen));
+      onRegistrationChange?.(Boolean(res.registrationOpen));
+      showSuccess(
+        res.registrationOpen
+          ? 'تم فتح التسجيل للأعضاء الجدد 🔓'
+          : 'تم قفل التسجيل للأعضاء الجدد 🔒 (يمكن للمسجلين تسجيل الدخول فقط)'
+      );
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setTogglingReg(false);
+    }
   };
 
   const handleCopyInvite = async () => {
@@ -723,19 +753,46 @@ export default function AdminPanel({
 
   return (
     <div>
-      {/* Invite Link Banner */}
-      <div className="card" style={{ marginBottom: 18, background: 'linear-gradient(135deg, #fffdf9 0%, #fff4dc 100%)', borderColor: '#ebd298' }}>
+      {/* Invite Link Banner & Registration Toggle */}
+      <div
+        className="card"
+        style={{
+          marginBottom: 18,
+          background: registrationOpen
+            ? 'linear-gradient(135deg, #fffdf9 0%, #fff4dc 100%)'
+            : 'linear-gradient(135deg, #fff5f6 0%, #fdecee 100%)',
+          borderColor: registrationOpen ? '#ebd298' : '#f1b5bd',
+        }}
+      >
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
           <div>
-            <h3 style={{ margin: '0 0 4px', display: 'flex', alignItems: 'center', gap: 8 }}>
+            <h3 style={{ margin: '0 0 4px', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               <Share2 size={20} color="#c81e32" />
               رابط تسجيل شباب شبين الكوم
+              <span className={`badge ${registrationOpen ? 'badge-approved' : 'badge-rejected'}`}>
+                {registrationOpen ? '🔓 التسجيل مفتوح' : '🔒 التسجيل مغلق'}
+              </span>
             </h3>
             <p style={{ margin: 0, fontSize: '0.88rem', color: 'var(--text-muted)' }}>
-              ابعت الرابط ده لأي حد يحب يشارك — هيسجل بياناته وقائمة أمنياته ويفضل في الانتظار لحد موافقتك.
+              {registrationOpen
+                ? 'ابعت الرابط ده لأي حد يحب يشارك — هيسجل بياناته وقائمة أمنياته ويفضل في الانتظار لحد موافقتك.'
+                : 'التسجيل للأعضاء الجدد مغلق حالياً — لن يتمكن أي عضو جديد من إنشاء حساب، بينما يظل تسجيل الدخول متاحاً للأعضاء الحاليين.'}
             </p>
           </div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+            <button
+              type="button"
+              className={`btn btn-sm ${registrationOpen ? 'btn-danger-outline' : 'btn-emerald'}`}
+              disabled={togglingReg}
+              onClick={handleToggleRegistration}
+            >
+              {registrationOpen ? <Lock size={15} /> : <Unlock size={15} />}
+              {togglingReg
+                ? 'جاري التحديث...'
+                : registrationOpen
+                ? 'قفل التسجيل للأعضاء الجدد'
+                : 'فتح التسجيل للأعضاء الجدد'}
+            </button>
             <code style={{ background: '#fff', padding: '8px 12px', borderRadius: 10, border: '1px solid var(--border)', fontSize: '0.85rem', direction: 'ltr' }}>
               {inviteUrl}
             </code>

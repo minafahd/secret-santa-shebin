@@ -198,9 +198,15 @@ function projectMessages(rows, viewerId, assignment, mode, revealOwnSanta = fals
 // ---------------------------------------------------------------------------
 // Public / Info
 // ---------------------------------------------------------------------------
+function isRegistrationOpen() {
+  const row = db.prepare("SELECT value FROM settings WHERE key = 'registration_open'").get();
+  return !row || row.value !== '0';
+}
+
 router.get('/info', (req, res) => {
   res.json({
     appName: 'Secret Santa — شباب شبين الكوم',
+    registrationOpen: isRegistrationOpen(),
   });
 });
 
@@ -208,6 +214,11 @@ router.get('/info', (req, res) => {
 // Auth & Registration
 // ---------------------------------------------------------------------------
 router.post('/auth/register', (req, res) => {
+  if (!isRegistrationOpen()) {
+    return res.status(403).json({
+      error: 'التسجيل للمشاركين الجدد مغلق حالياً. إذا كان لديك حساب بالفعل يمكنك تسجيل الدخول.',
+    });
+  }
   const { name, phone, password, gender, birth_date, wishlist } = req.body || {};
   const cleanName = String(name || '').trim();
   const cleanPhone = normalizePhone(phone);
@@ -881,6 +892,7 @@ router.get('/admin/users', requireAuth, requireAdmin, (req, res) => {
   );
 
   res.json({
+    registrationOpen: isRegistrationOpen(),
     users: rows.map((r) => {
       const staffCursor = Number(r.staff_last_read_id || 0);
       const memberCursor = Number(r.member_last_read_id || 0);
@@ -895,6 +907,14 @@ router.get('/admin/users', requireAuth, requireAdmin, (req, res) => {
       };
     }),
   });
+});
+
+router.post('/admin/settings/registration', requireAuth, requireAdmin, (req, res) => {
+  const open = Boolean(req.body?.open);
+  db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('registration_open', ?)").run(
+    open ? '1' : '0'
+  );
+  res.json({ ok: true, registrationOpen: open });
 });
 
 router.get('/admin/users/:id/messages', requireAuth, requireAdmin, (req, res) => {

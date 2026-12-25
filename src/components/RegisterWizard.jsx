@@ -13,9 +13,10 @@ export default function RegisterWizard({
   popNavOrReplace,
   onSuccess,
 }) {
+  const registrationOpen = appInfo?.registrationOpen !== false;
   const [localAuthMode, setLocalAuthMode] = useState(initialMode); // 'register' | 'login'
   const [localStep, setLocalStep] = useState(0);
-  const authMode = navState?.authMode ?? localAuthMode;
+  const authMode = registrationOpen ? (navState?.authMode ?? localAuthMode) : 'login';
   const step = navState?.registerStep ?? localStep;
   const setAuthMode = (nextMode) => {
     setLocalAuthMode(nextMode);
@@ -142,32 +143,41 @@ export default function RegisterWizard({
         </div>
       </div>
 
-      <div style={{ display: 'flex', gap: 10, marginBottom: 16 }}>
-        <button
-          type="button"
-          className={`btn ${authMode === 'register' ? 'btn-gold' : 'btn-outline'}`}
-          style={{ flex: 1 }}
-          onClick={() => {
-            setError('');
-            setAuthMode('register');
-          }}
-        >
-          <UserPlus size={18} />
-          تسجيل مشارك جديد
-        </button>
-        <button
-          type="button"
-          className={`btn ${authMode === 'login' ? 'btn-gold' : 'btn-outline'}`}
-          style={{ flex: 1 }}
-          onClick={() => {
-            setError('');
-            setAuthMode('login');
-          }}
-        >
-          <LogIn size={18} />
-          تسجيل الدخول (عندي حساب)
-        </button>
-      </div>
+      {!registrationOpen ? (
+        <div className="alert alert-info" style={{ marginBottom: 16 }}>
+          🔒 <strong>التسجيل للمشاركين الجدد مغلق حالياً.</strong>
+          <div style={{ marginTop: 4, fontSize: '0.88rem' }}>
+            إذا كان لديك حساب مسجّل بالفعل يمكنك تسجيل الدخول من الأسفل لمتابعة حسابك والشات.
+          </div>
+        </div>
+      ) : (
+        <div style={{ display: 'flex', gap: 10, marginBottom: 16 }}>
+          <button
+            type="button"
+            className={`btn ${authMode === 'register' ? 'btn-gold' : 'btn-outline'}`}
+            style={{ flex: 1 }}
+            onClick={() => {
+              setError('');
+              setAuthMode('register');
+            }}
+          >
+            <UserPlus size={18} />
+            تسجيل مشارك جديد
+          </button>
+          <button
+            type="button"
+            className={`btn ${authMode === 'login' ? 'btn-gold' : 'btn-outline'}`}
+            style={{ flex: 1 }}
+            onClick={() => {
+              setError('');
+              setAuthMode('login');
+            }}
+          >
+            <LogIn size={18} />
+            تسجيل الدخول (عندي حساب)
+          </button>
+        </div>
+      )}
 
       {authMode === 'login' ? (
         <div className="card">

@@ -296,6 +296,7 @@ export default function App() {
     }
     setToken('');
     setUser(null);
+    apiRequest('/info').then(setAppInfo).catch(() => {});
     const resetBase = makeDefaultNavState({
       appView: 'participant',
       authMode: 'login',
@@ -527,6 +528,9 @@ export default function App() {
               pushNav={pushNav}
               replaceNav={replaceNav}
               popNavOrReplace={popNavOrReplace}
+              onRegistrationChange={(open) =>
+                setAppInfo((prev) => ({ ...(prev || {}), registrationOpen: open }))
+              }
             />
           ) : user.role === 'chat_mod' && view === 'santa_chat' ? (
             <SantaChatModerator
