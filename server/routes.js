@@ -1844,6 +1844,217 @@ router.post('/admin/groups/:id/circle/swap', requireAuth, requireAdmin, (req, re
   }
 });
 
+// Replace a member in an active circle (draft or published) with an unassigned approved member,
+// clearing old chats on the two affected edges and sending fresh notifications.
+router.post('/admin/groups/:id/circle/replace', requireAuth, requireAdmin, (req, res) => {
+  const groupId = Number(req.params.id);
+  const oldUserId = Number(req.body?.oldUserId);
+  const newUserId = Number(req.body?.newUserId);
+
+  const group = db.prepare('SELECT * FROM groups WHERE id = ?').get(groupId);
+  if (!group) return res.status(404).json({ error: 'المجموعة غير موجودة' });
+
+  if (!oldUserId || !newUserId || oldUserId === newUserId) {
+    return res.status(400).json({ error: 'برجاء اختيار العضو المنسحب والعضو البديل بشكل صحيح' });
+  }
+
+  const oldUser = db.prepare('SELECT id, name FROM users WHERE id = ?').get(oldUserId);
+  const newUser = db.prepare("SELECT id, name, status FROM users WHERE id = ? AND status = 'approved'").get(newUserId);
+  if (!oldUser) return res.status(404).json({ error: 'العضو المنسحب غير موجود' });
+  if (!newUser) return res.status(400).json({ error: 'العضو البديل غير موجود أو غير معتمد بعد' });
+
+  try {
+    ensureUniqueGroupMembership([newUserId], null);
+  } catch (err) {
+    return res.status(400).json({ error: err.message });
+  }
+
+  const asReceiver = db
+    .prepare('SELECT id, giver_id, position FROM circle_assignments WHERE group_id = ? AND receiver_id = ?')
+    .get(groupId, oldUserId);
+  const asGiver = db
+    .prepare('SELECT id, receiver_id, position FROM circle_assignments WHERE group_id = ? AND giver_id = ?')
+    .get(groupId, oldUserId);
+
+  if (!asReceiver || !asGiver) {
+    return res.status(400).json({ error: 'العضو المنسحب غير موجود في السيركل الحالي لهذه المجموعة' });
+  }
+
+  createCircleBackup(groupId, `نسخة تلقائية قبل استبدال ${oldUser.name} بـ ${newUser.name}`, req.user.id);
+
+  db.exec('BEGIN');
+  try {
+    db.prepare('DELETE FROM group_members WHERE group_id = ? AND user_id = ?').run(groupId, oldUserId);
+    db.prepare('INSERT OR IGNORE INTO group_members (group_id, user_id) VALUES (?, ?)').run(groupId, newUserId);
+
+    // Clear old chat history & read cursors on the two affected edges so chats start fresh
+    db.prepare('DELETE FROM messages WHERE assignment_id IN (?, ?)').run(asReceiver.id, asGiver.id);
+    db.prepare(
+      "DELETE FROM chat_read_cursors WHERE scope IN ('circle_participant', 'circle_staff') AND thread_id IN (?, ?)"
+    ).run(asReceiver.id, asGiver.id);
+
+    db.prepare('UPDATE circle_assignments SET receiver_id = ? WHERE id = ?').run(newUserId, asReceiver.id);
+    db.prepare('UPDATE circle_assignments SET giver_id = ? WHERE id = ?').run(newUserId, asGiver.id);
+
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    return res.status(500).json({ error: err.message });
+  }
+
+  broadcastAssignmentMessage(asReceiver.id);
+  broadcastAssignmentMessage(asGiver.id);
+  broadcastEventToUsers([oldUserId, newUserId], 'user_approved', { groupId });
+
+  if (group.status === 'published') {
+    const prevGiverId = Number(asReceiver.giver_id);
+    const nextReceiverId = Number(asGiver.receiver_id);
+
+    sendPushToUsers([newUserId], {
+      title: '🎄 تم إضافتك إلى Secret Santa!',
+      body: 'ادخل الآن لتعرف الشخص الذي ستهديه وتبدأ الشات السري 🎁',
+      url: '/?open=matches',
+    }).catch(() => {});
+
+    sendPushToUsers([prevGiverId], {
+      title: '🔄 تحديث في Secret Santa',
+      body: `تم تغيير الشخص الذي ستشتري له الهدية إلى: ${newUser.name} 🎁 افتح التطبيق الآن!`,
+      url: '/?open=matches',
+    }).catch(() => {});
+
+    if (nextReceiverId !== prevGiverId) {
+      sendPushToUsers([nextReceiverId], {
+        title: '🔄 تحديث في Secret Santa',
+        body: 'تم تعيين Secret Santa جديد لك! يمكنك التواصل معه في الشات السري الآن 🎁',
+        url: `/?open=chat&thread=${asGiver.id}`,
+      }).catch(() => {});
+    }
+
+    sendPushToUsers([oldUserId], {
+      title: 'ℹ️ تم إخراجك من السيركل',
+      body: 'تم تنفيذ طلب انسحابك وإخراجك من السيركل الحالي بنجاح.',
+      url: '/',
+    }).catch(() => {});
+  }
+
+  const updated = db.prepare('SELECT * FROM groups WHERE id = ?').get(groupId);
+  res.json({ group: hydrateGroup(updated) });
+});
+
+// Remove / withdraw a member from a group/circle without deleting their user account.
+router.post('/admin/groups/:id/circle/remove-member', requireAuth, requireAdmin, (req, res) => {
+  const groupId = Number(req.params.id);
+  const targetId = Number(req.body?.userId);
+
+  const group = db.prepare('SELECT * FROM groups WHERE id = ?').get(groupId);
+  if (!group) return res.status(404).json({ error: 'المجموعة غير موجودة' });
+
+  const targetUser = db.prepare('SELECT id, name FROM users WHERE id = ?').get(targetId);
+  if (!targetUser) return res.status(404).json({ error: 'المستخدم غير موجود' });
+
+  const inGroup = db
+    .prepare('SELECT 1 FROM group_members WHERE group_id = ? AND user_id = ?')
+    .get(groupId, targetId);
+  if (!inGroup) {
+    return res.status(400).json({ error: 'هذا العضو غير موجود في هذه المجموعة' });
+  }
+
+  const circleRows = db
+    .prepare('SELECT id, position, giver_id, receiver_id FROM circle_assignments WHERE group_id = ? ORDER BY position ASC')
+    .all(groupId);
+
+  const wasPublished = group.status === 'published';
+  let dissolved = false;
+  let prevGiverId = null;
+  let nextReceiverId = null;
+  let newAssignmentId = null;
+
+  if (circleRows.length >= 2) {
+    createCircleBackup(groupId, `نسخة تلقائية قبل إخراج ${targetUser.name}`, req.user.id);
+  }
+
+  db.exec('BEGIN');
+  try {
+    db.prepare('DELETE FROM group_members WHERE group_id = ? AND user_id = ?').run(groupId, targetId);
+
+    if (circleRows.length > 0) {
+      if (circleRows.length <= 2) {
+        dissolved = true;
+        const ids = circleRows.map((r) => r.id);
+        for (const id of ids) {
+          db.prepare(
+            "DELETE FROM chat_read_cursors WHERE scope IN ('circle_participant', 'circle_staff') AND thread_id = ?"
+          ).run(id);
+        }
+        db.prepare('DELETE FROM circle_assignments WHERE group_id = ?').run(groupId);
+        db.prepare("UPDATE groups SET status = 'draft', published_at = NULL WHERE id = ?").run(groupId);
+      } else {
+        const asReceiver = circleRows.find((r) => r.receiver_id === targetId);
+        const asGiver = circleRows.find((r) => r.giver_id === targetId);
+        if (asReceiver && asGiver) {
+          prevGiverId = Number(asReceiver.giver_id);
+          nextReceiverId = Number(asGiver.receiver_id);
+          const insertPos = asReceiver.position;
+
+          db.prepare(
+            "DELETE FROM chat_read_cursors WHERE scope IN ('circle_participant', 'circle_staff') AND thread_id IN (?, ?)"
+          ).run(asReceiver.id, asGiver.id);
+          db.prepare('DELETE FROM circle_assignments WHERE id IN (?, ?)').run(asReceiver.id, asGiver.id);
+
+          const ins = db
+            .prepare(
+              'INSERT INTO circle_assignments (group_id, position, giver_id, receiver_id) VALUES (?, ?, ?, ?)'
+            )
+            .run(groupId, insertPos, prevGiverId, nextReceiverId);
+          newAssignmentId = Number(ins.lastInsertRowid);
+
+          const remaining = db
+            .prepare('SELECT id FROM circle_assignments WHERE group_id = ? ORDER BY position ASC, id ASC')
+            .all(groupId);
+          const updatePos = db.prepare('UPDATE circle_assignments SET position = ? WHERE id = ?');
+          remaining.forEach((row, idx) => updatePos.run(idx, row.id));
+        }
+      }
+    }
+
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    return res.status(500).json({ error: err.message });
+  }
+
+  if (newAssignmentId) {
+    broadcastAssignmentMessage(newAssignmentId);
+  }
+  broadcastEventToUsers([targetId], 'user_approved', { groupId });
+
+  if (wasPublished) {
+    if (!dissolved && prevGiverId && nextReceiverId) {
+      const nextRecUser = db.prepare('SELECT name FROM users WHERE id = ?').get(nextReceiverId);
+      sendPushToUsers([prevGiverId], {
+        title: '🔄 تحديث في Secret Santa',
+        body: `الشخص الذي ستشتري له الهدية الآن هو: ${nextRecUser?.name || 'مشارك جديد'} 🎁`,
+        url: '/?open=matches',
+      }).catch(() => {});
+
+      sendPushToUsers([nextReceiverId], {
+        title: '🔄 تحديث في Secret Santa',
+        body: 'تم تعيين Secret Santa جديد لك! يمكنك التواصل معه في الشات السري الآن 🎁',
+        url: `/?open=chat&thread=${newAssignmentId}`,
+      }).catch(() => {});
+    }
+
+    sendPushToUsers([targetId], {
+      title: 'ℹ️ تم إخراجك من السيركل',
+      body: 'تم إخراجك من السيركل الحالي بناءً على طلبك، ويمكنك المشاركة في أي جولة قادمة.',
+      url: '/',
+    }).catch(() => {});
+  }
+
+  const updated = db.prepare('SELECT * FROM groups WHERE id = ?').get(groupId);
+  res.json({ group: hydrateGroup(updated), dissolved });
+});
+
 router.post('/admin/groups/:id/publish', requireAuth, requireAdmin, (req, res) => {
   const groupId = Number(req.params.id);
   const group = db.prepare('SELECT * FROM groups WHERE id = ?').get(groupId);

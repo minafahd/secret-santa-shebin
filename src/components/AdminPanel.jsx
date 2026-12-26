@@ -25,6 +25,8 @@ import {
   RotateCcw,
   Lock,
   Unlock,
+  RefreshCw,
+  UserMinus,
 } from 'lucide-react';
 import {
   apiRequest,
@@ -118,6 +120,11 @@ export default function AdminPanel({
   const [confirmRegenGroupId, setConfirmRegenGroupId] = useState(null);
   const [openBackupsGroupId, setOpenBackupsGroupId] = useState(null);
   const [busyGroupId, setBusyGroupId] = useState(null);
+  const [replaceTarget, setReplaceTarget] = useState(null);
+  const [replaceNewUserId, setReplaceNewUserId] = useState('');
+  const [replaceSaving, setReplaceSaving] = useState(false);
+  const [removeCircleTarget, setRemoveCircleTarget] = useState(null);
+  const [removingFromCircle, setRemovingFromCircle] = useState(false);
   const excelInputRefs = useRef({});
 
   const inviteUrl = `${window.location.origin}/?join=1`;
@@ -182,6 +189,13 @@ export default function AdminPanel({
     if (navState.adminModal !== 'resetPw' && resetPwTarget) {
       setResetPwTarget(null);
       setResetPwValue('');
+    }
+    if (navState.adminModal !== 'replaceCircle' && replaceTarget) {
+      setReplaceTarget(null);
+      setReplaceNewUserId('');
+    }
+    if (navState.adminModal !== 'removeCircle' && removeCircleTarget) {
+      setRemoveCircleTarget(null);
     }
   }, [navState?.adminModal]);
 
@@ -420,6 +434,84 @@ export default function AdminPanel({
       setError(err.message);
     } finally {
       setResetPwSaving(false);
+    }
+  };
+
+  const openReplaceInCircle = (group, memberRow) => {
+    setError('');
+    setReplaceTarget({ group, memberRow });
+    setReplaceNewUserId('');
+    if (pushNav) pushNav({ adminModal: 'replaceCircle' });
+  };
+
+  const closeReplaceModal = () => {
+    setReplaceTarget(null);
+    setReplaceNewUserId('');
+    if (popNavOrReplace) {
+      popNavOrReplace((s) => s.adminModal === 'replaceCircle', { adminModal: null });
+    }
+  };
+
+  const handleConfirmReplaceInCircle = async (e) => {
+    e.preventDefault();
+    if (!replaceTarget || !replaceNewUserId) return;
+    setError('');
+    setReplaceSaving(true);
+    try {
+      const { group, memberRow } = replaceTarget;
+      await apiRequest(`/admin/groups/${group.id}/circle/replace`, {
+        method: 'POST',
+        body: { oldUserId: memberRow.giver_id, newUserId: Number(replaceNewUserId) },
+      });
+      closeReplaceModal();
+      await loadAll();
+      showSuccess('تم استبدال العضو في السيركل وتصفير الشات المرتبط وإرسال الإشعارات بنجاح 🔄🎉');
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setReplaceSaving(false);
+    }
+  };
+
+  const openRemoveFromCircle = (group, memberRow) => {
+    setError('');
+    const prevRow = (group.circle || []).find((r) => r.receiver_id === memberRow.giver_id);
+    setRemoveCircleTarget({
+      group,
+      memberRow,
+      prevGiverName: prevRow?.giver_name || '—',
+    });
+    if (pushNav) pushNav({ adminModal: 'removeCircle' });
+  };
+
+  const closeRemoveCircleModal = () => {
+    setRemoveCircleTarget(null);
+    if (popNavOrReplace) {
+      popNavOrReplace((s) => s.adminModal === 'removeCircle', { adminModal: null });
+    }
+  };
+
+  const handleConfirmRemoveFromCircle = async () => {
+    if (!removeCircleTarget) return;
+    setError('');
+    setRemovingFromCircle(true);
+    try {
+      const { group, memberRow } = removeCircleTarget;
+      const res = await apiRequest(`/admin/groups/${group.id}/circle/remove-member`, {
+        method: 'POST',
+        body: { userId: memberRow.giver_id },
+      });
+      closeRemoveCircleModal();
+      await loadAll();
+      showSuccess(
+        res.dissolved
+          ? `تم إخراج ${memberRow.giver_name} وإلغاء السيركل لعدم كفاية الأعضاء`
+          : `تم إخراج ${memberRow.giver_name} من السيركل وترحيل الهدية بنجاح ✅`
+      );
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setRemovingFromCircle(false);
     }
   };
 
@@ -1474,26 +1566,46 @@ export default function AdminPanel({
                             <th>#</th>
                             <th>المُهدي (Secret Santa)</th>
                             <th>هيجيب هدية لـ</th>
-                            {g.status === 'draft' && <th>تبديل</th>}
+                            <th>إجراءات السيركل</th>
                           </tr>
                         </thead>
                         <tbody>
                           {g.circle.map((c, idx) => (
                             <tr key={c.id}>
                               <td>{idx + 1}</td>
-                              <td><strong>{c.giver_name}</strong></td>
-                              <td style={{ color: 'var(--crimson-dark)', fontWeight: 700 }}>🎁 {c.receiver_name}</td>
-                              {g.status === 'draft' && (
-                                <td>
+                              <td><strong><bdi>{c.giver_name}</bdi></strong></td>
+                              <td style={{ color: 'var(--crimson-dark)', fontWeight: 700 }}>🎁 <bdi>{c.receiver_name}</bdi></td>
+                              <td>
+                                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                                  {g.status === 'draft' && (
+                                    <button
+                                      type="button"
+                                      className={`btn btn-sm ${picked.includes(c.giver_id) ? 'btn-gold' : 'btn-outline'}`}
+                                      onClick={() => toggleSwapPick(g.id, c.giver_id)}
+                                    >
+                                      {picked.includes(c.giver_id) ? 'محدد ✓' : 'اختيار للتبديل'}
+                                    </button>
+                                  )}
                                   <button
                                     type="button"
-                                    className={`btn btn-sm ${picked.includes(c.giver_id) ? 'btn-gold' : 'btn-outline'}`}
-                                    onClick={() => toggleSwapPick(g.id, c.giver_id)}
+                                    className="btn btn-outline btn-sm"
+                                    onClick={() => openReplaceInCircle(g, c)}
+                                    title="استبدال هذا العضو بعضو آخر غير منضم لمجموعة"
                                   >
-                                    {picked.includes(c.giver_id) ? 'محدد ✓' : 'اختيار للتبديل'}
+                                    <RefreshCw size={13} />
+                                    استبدال بآخر
                                   </button>
-                                </td>
-                              )}
+                                  <button
+                                    type="button"
+                                    className="btn btn-danger-outline btn-sm"
+                                    onClick={() => openRemoveFromCircle(g, c)}
+                                    title="إخراج من السيركل بدون حذف حسابه"
+                                  >
+                                    <UserMinus size={13} />
+                                    إخراج
+                                  </button>
+                                </div>
+                              </td>
                             </tr>
                           ))}
                         </tbody>
@@ -2040,6 +2152,138 @@ export default function AdminPanel({
           </div>
         </div>
       )}
+
+      {/* Replace Circle Member Modal */}
+      {replaceTarget && (() => {
+        const unassignedUsers = approvedUsers.filter((u) => !userGroupMap.has(u.id));
+        const { group, memberRow } = replaceTarget;
+        const prevRow = (group.circle || []).find((r) => r.receiver_id === memberRow.giver_id);
+        return (
+          <div className="modal-backdrop" onClick={() => !replaceSaving && closeReplaceModal()}>
+            <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+              <h3 style={{ marginTop: 0, display: 'flex', alignItems: 'center', gap: 8 }}>
+                <RefreshCw size={20} color="#c81e32" />
+                استبدال عضو في سيركل {group.name}
+              </h3>
+              <p style={{ margin: '0 0 10px', fontSize: '0.92rem' }}>
+                العضو المنسحب: <strong>{memberRow.giver_name}</strong>
+              </p>
+              <div className="alert alert-info" style={{ fontSize: '0.86rem', lineHeight: 1.7 }}>
+                <div>• كان يستلم هدية من: <strong>{prevRow?.giver_name || '—'}</strong></div>
+                <div>• وكان هيجيب هدية لـ: <strong>{memberRow.receiver_name}</strong></div>
+                <div style={{ marginTop: 6 }}>
+                  🔄 العضو البديل هيدخل <strong>نفس المكان</strong>، وهيتم <strong>مسح الشات القديم لهذين الطرفين فقط</strong> وإرسال إشعارات جديدة للمعنيين (دون تغيير باقي السيركل ودون حذف حساب المنسحب).
+                </div>
+              </div>
+
+              {unassignedUsers.length === 0 ? (
+                <div>
+                  <div className="alert alert-error">
+                    لا يوجد حالياً أي أعضاء معتمدين غير منضمين لمجموعات! وافق على عضو جديد أولاً أو استخدم زر «إخراج».
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                    <button type="button" className="btn btn-outline" onClick={closeReplaceModal}>
+                      إغلاق
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <form onSubmit={handleConfirmReplaceInCircle}>
+                  <div className="form-group">
+                    <label className="form-label">اختر العضو البديل (غير منضم لأي سيركل حالياً)</label>
+                    <select
+                      className="form-control"
+                      value={replaceNewUserId}
+                      onChange={(e) => setReplaceNewUserId(e.target.value)}
+                      required
+                    >
+                      <option value="">-- اختر العضو البديل --</option>
+                      {unassignedUsers.map((u) => (
+                        <option key={u.id} value={u.id}>
+                          {u.name} ({formatGender(u.gender)} • {u.phone})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end' }}>
+                    <button
+                      type="button"
+                      className="btn btn-outline"
+                      disabled={replaceSaving}
+                      onClick={closeReplaceModal}
+                    >
+                      إلغاء
+                    </button>
+                    <button
+                      type="submit"
+                      className="btn btn-emerald"
+                      disabled={replaceSaving || !replaceNewUserId}
+                    >
+                      <RefreshCw size={15} />
+                      {replaceSaving ? 'جاري الاستبدال...' : 'تأكيد الاستبدال وإرسال الإشعارات'}
+                    </button>
+                  </div>
+                </form>
+              )}
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Remove / Withdraw Member from Circle Modal */}
+      {removeCircleTarget && (() => {
+        const { group, memberRow, prevGiverName } = removeCircleTarget;
+        const willDissolve = (group.circle?.length || 0) <= 2;
+        return (
+          <div className="modal-backdrop" onClick={() => !removingFromCircle && closeRemoveCircleModal()}>
+            <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+              <h3 style={{ marginTop: 0, color: 'var(--crimson-dark)', display: 'flex', alignItems: 'center', gap: 8 }}>
+                <UserMinus size={20} />
+                إخراج عضو من سيركل {group.name}
+              </h3>
+              <p style={{ margin: '0 0 12px', fontSize: '0.94rem' }}>
+                هل تريد إخراج <strong>{memberRow.giver_name}</strong> من هذا السيركل؟{' '}
+                <span style={{ color: 'var(--text-muted)', fontSize: '0.86rem' }}>(سيظل حسابه مسجلاً في الموقع)</span>
+              </p>
+
+              {willDissolve ? (
+                <div className="alert alert-info" style={{ fontSize: '0.88rem', lineHeight: 1.7 }}>
+                  لأن السيركل لن يتبقى فيه سوى شخص واحد، سيتم <strong>إلغاء السيركل الحالي</strong> وإرجاع المجموعة إلى مسودة.
+                </div>
+              ) : (
+                <div className="alert alert-info" style={{ fontSize: '0.88rem', lineHeight: 1.75 }}>
+                  <div>• كان يستلم هدية من: <strong>{prevGiverName}</strong></div>
+                  <div>• وكان هيجيب هدية لـ: <strong>{memberRow.receiver_name}</strong></div>
+                  <div style={{ marginTop: 6, padding: '8px 10px', background: '#fff', borderRadius: 10, border: '1px solid #ebc978' }}>
+                    🔄 <strong>ترحيل الهدية عند الإخراج:</strong> <strong>{prevGiverName}</strong> هيجيب هدية لـ{' '}
+                    <strong>{memberRow.receiver_name}</strong>، وهيتفتح بينهم شات جديد نظيف مع إرسال إشعار لهما فقط.
+                  </div>
+                </div>
+              )}
+
+              <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end' }}>
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  disabled={removingFromCircle}
+                  onClick={closeRemoveCircleModal}
+                >
+                  إلغاء
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={removingFromCircle}
+                  onClick={handleConfirmRemoveFromCircle}
+                >
+                  <UserMinus size={15} />
+                  {removingFromCircle ? 'جاري الإخراج...' : 'تأكيد الإخراج من السيركل'}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }
